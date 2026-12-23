@@ -40,14 +40,8 @@ defmodule Pluck do
     end
 
     {module, _, _} = mfa = {info[:module], info[:name], info[:arity]}
-    tags = [{String.to_atom(name(mfa)), {__MODULE__, mfa}}, {String.to_atom(name(module)), true}]
-    # Kept for the end of the run, when Pluck.Application asks which labels were there.
-    for {tag, _} <- tags, do: :persistent_term.put({__MODULE__, tag}, true)
-    tags
+    [{String.to_atom(name(mfa)), {__MODULE__, mfa}}, {String.to_atom(name(module)), true}]
   end
-
-  @doc false
-  def labeled?(tag), do: :persistent_term.get({__MODULE__, tag}, false)
 
   @doc false
   def labels(tags), do: for({_tag, {__MODULE__, mfa}} <- tags, do: mfa)

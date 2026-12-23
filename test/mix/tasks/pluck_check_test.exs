@@ -54,6 +54,26 @@ defmodule Mix.Tasks.Pluck.CheckTest do
     end
   end
 
+  test "a function with a default argument has one file, whichever arity its tests name",
+       %{project: project} do
+    fee = fn label, call ->
+      """
+      @tag topic: :money
+      checks &Bank.#{label}
+      test "#{label}", do: Bank.#{call}
+      """
+    end
+
+    test_file(project, "bank", "home", fee.("fee/2", "fee(100, share: 10)"))
+    assert {_, 0} = mix(project, ["pluck.check", "--write-old-tests"])
+    test_file(project, "bank", "again", fee.("fee/1", "fee(100)"))
+
+    {out, status} = mix(project, ["pluck.check"])
+
+    assert status != 0
+    assert out =~ ~r/again_test\.exs:\d+ test fee\/1\n.*home_test\.exs/
+  end
+
   test "the check leaves the tests a project already had alone", %{project: project} do
     for file <- ["one", "two"] do
       test_file(project, "bank", file, """

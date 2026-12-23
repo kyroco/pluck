@@ -58,7 +58,7 @@ defmodule Mix.Tasks.Pluck.Check do
   defp second_file(covered, new?) do
     by_function =
       covered
-      |> Enum.flat_map(fn test -> for mfa <- test.labels, do: {{test.app, mfa}, test} end)
+      |> Enum.flat_map(fn test -> for mfa <- test.functions, do: {{test.app, mfa}, test} end)
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
     for {{_app, mfa}, tests} <- by_function,

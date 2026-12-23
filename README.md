@@ -6,6 +6,24 @@ It exists because AI agents tend to add unnecessary tests and duplicate tests, a
 
 With Pluck, a test names the function it checks, and fails if it never calls that function. The name can be trusted, so an agent or a developer can look up the tests for a function before writing another one.
 
+## Contents
+
+- [Quick look](#quick-look)
+- [Why existing tools cannot tell you](#why-existing-tools-cannot-tell-you)
+- [Installation](#installation)
+- [Using Pluck with AI agents](#using-pluck-with-ai-agents)
+- [Label a test](#label-a-test)
+  - [Private functions](#private-functions)
+  - [Functions with default arguments](#functions-with-default-arguments)
+- [Run the tests for a function](#run-the-tests-for-a-function)
+- [Find the tests that call a function](#find-the-tests-that-call-a-function)
+- [Keep the tests for a function in one file](#keep-the-tests-for-a-function-in-one-file)
+- [Limits](#limits)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Quick look
+
 ```elixir
 defmodule Shop.CartTest do
   use ExUnit.Case, async: true
@@ -85,6 +103,8 @@ def cli do
 end
 ```
 
+In an umbrella, every app has to get Pluck from the same place. If one app takes it from Hex and another uses a copy inside the umbrella, Mix stops with `Dependencies have diverged`.
+
 To keep `mix format` from adding parentheses to `checks`, add this to `.formatter.exs`:
 
 ```elixir
@@ -99,6 +119,8 @@ An agent only looks for existing tests if its instructions tell it to. Add somet
 Before you write a test for a function:
 
 1. Run `mix test --only "Module.function/arity" --dry-run` to list the tests that check it.
+   In an umbrella, add the app's test folder, such as `apps/shop/test`. Read the list and not the
+   exit status, which can be 1 even when tests are found.
 2. If none are labeled, run `mix pluck.callers "Module.function/arity"`, read the tests it lists,
    and label the ones that are there to check the function.
 3. Write a new test only for behavior that none of them covers. Label it, and put it in the same
@@ -125,6 +147,76 @@ A call counts when it comes from the test, from its `setup`, or from a process w
 
 Name the function that makes the decision being tested, not the page or endpoint that leads to it.
 
+A label can use an alias, which also keeps Credo's strict mode from asking for one. The next two examples test this module:
+
+```elixir
+defmodule Shop.Shipping do
+  def cost(weight, opts \\ []), do: weight * rate(opts[:country] || "US")
+
+  defp rate("US"), do: 2
+  defp rate(_country), do: 5
+end
+```
+
+### Private functions
+
+The decision is often made in a private function. A test can't call `rate/1`, but it can name it. The label passes because `Shipping.cost` calls `rate/1` while the test runs:
+
+```elixir
+defmodule Shop.ShippingTest do
+  use ExUnit.Case, async: true
+  use Pluck
+
+  alias Shop.Shipping
+
+  checks &Shipping.cost/1
+
+  test "the cost grows with the weight" do
+    assert Shipping.cost(3) == 6
+  end
+
+  checks &Shipping.rate/1
+
+  test "shipping abroad has a higher rate" do
+    assert Shipping.cost(1, country: "FR") > Shipping.cost(1)
+  end
+end
+```
+
+The other commands accept private functions too. Both tests call `rate/1`, and the label shows which one is there to check it:
+
+```sh
+mix pluck.callers "Shop.Shipping.rate/1"
+```
+
+```text
+Tests that call Shop.Shipping.rate/1: 2
+  test/shop/shipping_test.exs:9 test the cost grows with the weight
+  test/shop/shipping_test.exs:15 test shipping abroad has a higher rate (labeled)
+```
+
+### Functions with default arguments
+
+Elixir compiles `cost(weight, opts \\ [])` into two functions, `cost/1` and `cost/2`. Name the one your test calls. This test passes the options, so it calls `cost/2`, and its label is wrong:
+
+```elixir
+checks &Shipping.cost/1
+
+test "shipping to France costs more" do
+  assert Shipping.cost(1, country: "FR") == 5
+end
+```
+
+The failure says which one it called:
+
+```text
+1) test shipping to France costs more (Shop.AbroadTest)
+   test/shop/abroad_test.exs:9
+   This test is labeled as checking Shop.Shipping.cost/1, and never called it. It called Shop.Shipping.cost/2.
+```
+
+`mix test --only` needs the same exact name, so look for both `cost/1` and `cost/2`, or use `mix test --only "Shop.Shipping"` for the whole module.
+
 ## Run the tests for a function
 
 Labels work with plain `mix test`:
@@ -133,6 +225,25 @@ Labels work with plain `mix test`:
 mix test --only "Shop.Cart.total/1"             # the tests for one function
 mix test --only "Shop.Cart"                     # the tests for a whole module
 mix test --only "Shop.Cart.total/1" --dry-run   # list them without running them
+```
+
+The dry run lists each test by file and line:
+
+```text
+Tests that would be executed:
+test/shop/cart_test.exs:7
+All tests have been excluded.
+
+Result: 0 tests, 2 excluded
+The --only option was given to "mix test" but no test was executed
+```
+
+The last line is from Mix, and means that a dry run executes nothing. Outside an umbrella, Mix also exits with status 1 for that reason, even though it found the test.
+
+From the top of a large umbrella, Mix goes through every app to find the tests. Name the app's test folder to search only that app:
+
+```sh
+mix test apps/shop/test --only "Shop.Cart.total/1" --dry-run
 ```
 
 This lets an agent run the tests for the code it changed instead of the whole suite. Use the module's full name, even where the test uses an alias. Write an Erlang function without its colon, as in `lists.sum/1`.
@@ -144,11 +255,6 @@ No test in this run is labeled as checking Shop.Checkout.receipt/1. That means n
 
     mix pluck.callers "Shop.Checkout.receipt/1"
 ```
-
-Two behaviors to know about:
-
-- Outside an umbrella, `--dry-run` lists the tests and then exits with status 1, because Mix reports that no test ran.
-- Pluck treats any `--only` or `--include` that looks like a module or function name as a label. If you have a tag that starts with a capital letter, such as `@tag :AWS`, `--only AWS` fails even when its tests pass.
 
 ## Find the tests that call a function
 
@@ -217,6 +323,8 @@ The file it names is the one that has an old test for the function. If there is 
     fetch-depth: 0
 - run: mix pluck.check
 ```
+
+A function with a default argument counts as one function here. A test labeled `cost/2` belongs in the same file as the tests labeled `cost/1`. For a private function, each arity counts separately.
 
 A test is identified by its module and name. An old test that is renamed or moved to another module counts as new. Moving a whole module to another file changes nothing.
 

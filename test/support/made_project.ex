@@ -43,6 +43,7 @@ defmodule Pluck.MadeProject do
       def add(a, b), do: a + b
       def take(a, b), do: a - b
       def close(account), do: account
+      def fee(amount, opts \\\\ []), do: div(amount, opts[:share] || 100)
 
       # Hands the work to a process of the app's own, which the caller did not start and which
       # says who it works for, as a page does. It stays up after the work.

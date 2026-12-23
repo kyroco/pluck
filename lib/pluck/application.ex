@@ -9,8 +9,6 @@ defmodule Pluck.Application do
 
   @impl true
   def start(_type, _args) do
-    # Loaded now, since Mix may have taken its code path away by the time the run ends.
-    Code.ensure_loaded!(Pluck)
     System.at_exit(&fail_unlabeled/1)
     Supervisor.start_link([], strategy: :one_for_one)
   end
@@ -21,13 +19,21 @@ defmodule Pluck.Application do
           is_atom(tag),
           text = Atom.to_string(tag),
           text =~ @function or text =~ @module,
-          not Pluck.labeled?(tag),
+          not carried?(tag),
           do: text
 
     if asked != [] do
       Enum.each(asked, &IO.puts(:stderr, message(&1)))
       exit({:shutdown, max(status, 1)})
     end
+  end
+
+  # A label is a tag, so this finds both a label and a tag of the project's own, such as `:AWS`.
+  defp carried?(tag) do
+    Enum.any?(:code.all_loaded(), fn {module, _} ->
+      function_exported?(module, :__ex_unit__, 0) and
+        Enum.any?(module.__ex_unit__().tests, &is_map_key(&1.tags, tag))
+    end)
   end
 
   defp message(name) do

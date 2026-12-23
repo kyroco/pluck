@@ -11,6 +11,9 @@ defmodule Pluck.ApplicationTest do
     test "takes", do: Bank.take(1, 1)
 
     test "calls it with no label", do: Bank.add(1, 1)
+
+    @tag :AWS
+    test "has a capital letter tag of its own", do: :ok
     """)
 
     test_file(project, "shop", "money", """
@@ -26,6 +29,9 @@ defmodule Pluck.ApplicationTest do
 
     {out, status} = mix(project, ["test", "--trace", "--only", "Bank"])
     assert {ran(out), status} == {["adds", "takes", "totals"], 0}
+
+    {out, status} = mix(project, ["test", "--trace", "--only", "AWS"])
+    assert {ran(out), status} == {["has a capital letter tag of its own"], 0}
   end
 
   test "asking for a function no test is labeled for fails, and says how to find its callers",

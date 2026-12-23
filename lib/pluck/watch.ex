@@ -34,13 +34,23 @@ defmodule Pluck.Watch do
   defp problem(mfa, missing, called) do
     cond do
       mfa in missing ->
-        "This test is labeled as checking #{Pluck.name(mfa)}, and there is no such function."
+        "This test is labeled as checking #{Pluck.name(mfa)}, and there is no such function." <>
+          instead(mfa, called)
 
       not is_map_key(called, mfa) ->
-        "This test is labeled as checking #{Pluck.name(mfa)}, and never called it."
+        "This test is labeled as checking #{Pluck.name(mfa)}, and never called it." <>
+          instead(mfa, called)
 
       true ->
         nil
+    end
+  end
+
+  # A function with a default argument has a name for each arity, and a label often has the wrong one.
+  defp instead({module, function, _}, called) do
+    case for {{^module, ^function, _} = mfa, true} <- called, do: Pluck.name(mfa) do
+      [] -> ""
+      names -> " It called #{names |> Enum.sort() |> Enum.join(" and ")}."
     end
   end
 
@@ -55,6 +65,10 @@ defmodule Pluck.Watch do
           not Code.ensure_loaded?(module) or
             Enum.any?([own, all], &(:trace.function(&1, mfa, true, [:local]) == 0)),
           do: mfa
+
+    for {module, function, _} <- functions,
+        session <- [own, all],
+        do: :trace.function(session, {module, function, :_}, true, [:local])
 
     # `:arity` keeps the arguments, which can hold private data, out of the trace. The time stamp
     # is only how a message says it came from `own`.

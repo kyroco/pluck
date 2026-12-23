@@ -10,13 +10,17 @@ defmodule PluckTest do
     checks &Bank.add/2
     checks &Bank.take/2
     test "half wrong", do: Bank.add(1, 1)
+
+    checks &Bank.fee/1
+    test "wrong arity", do: Bank.fee(100, share: 10)
     """)
 
     {out, status} = mix(project, ["test"])
 
     assert status != 0
-    assert failed(out) == ["half wrong", "wrong"]
+    assert failed(out) == ["half wrong", "wrong", "wrong arity"]
     assert out =~ "Bank.take/2"
+    assert out =~ "Bank.fee/1, and never called it. It called Bank.fee/2."
   end
 
   test "a label for a function that does not exist fails the test and names the function",
