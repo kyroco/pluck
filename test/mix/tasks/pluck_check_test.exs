@@ -1,0 +1,72 @@
+defmodule Mix.Tasks.Pluck.CheckTest do
+  use Pluck.MadeProject, async: true
+
+  test "the check refuses a new test with no label, and one in a second file",
+       %{project: project} do
+    test_file(project, "bank", "home", labeled("first"))
+    test_file(project, "shop", "other_app", labeled("another app has a file of its own"))
+    assert {_, 0} = mix(project, ["pluck.check", "--write-old-tests"])
+    git(project, ["init", "-q"])
+    git(project, ["add", "."])
+    git(project, ["commit", "-qm", "before"])
+    assert {_, 0} = mix(project, ["pluck.check"])
+
+    # Sorts before the first file and holds more tests, so only its age says it is the second.
+    test_file(project, "bank", "again", labeled("second") <> labeled("third"))
+
+    test_file(project, "bank", "bare", """
+    @tag topic: :money
+    test "names nothing", do: :ok
+    test "has no tag", do: :ok
+    """)
+
+    # An app that runs first and does without Pluck.
+    app(project, "ant", "")
+    app(project, "bank", "{:ant, in_umbrella: true}, #{pluck()}", "mod: {Bank.Application, []}")
+
+    test_file(
+      project,
+      "ant",
+      "plain",
+      """
+      @tag topic: :money
+      test "in an app without Pluck", do: :ok
+      """,
+      ""
+    )
+
+    # Once before the commit, and once in CI: a clone with no history, after `mix test`.
+    before = mix(project, ["pluck.check"])
+    git(project, ["add", "."])
+    git(project, ["commit", "-qm", "after"])
+    git(project, ["clone", "-q", "--depth", "1", "file://" <> project, project <> "_ci"])
+    in_ci = mix(project <> "_ci", ["ready"])
+
+    for {out, status} <- [before, in_ci] do
+      assert status != 0
+      assert out =~ ~r/bare_test\.exs:\d+ test names nothing/
+      assert out =~ ~r/plain_test\.exs:\d+ test in an app without Pluck/
+      assert out =~ ~r/again_test\.exs:\d+ test second\n.*Bank\.add\/2.*home_test\.exs/
+      assert out =~ ~r/again_test\.exs:\d+ test third\n.*Bank\.add\/2.*home_test\.exs/
+      refute out =~ "has no tag"
+      refute out =~ "test first"
+      refute out =~ "another app"
+    end
+  end
+
+  test "the check leaves the tests a project already had alone", %{project: project} do
+    for file <- ["one", "two"] do
+      test_file(project, "bank", file, """
+      for n <- 1..20 do
+        @tag topic: :money
+        test "old \#{n}", do: :ok
+      end
+
+      #{labeled("labeled in two files")}
+      """)
+    end
+
+    assert {_, 0} = mix(project, ["pluck.check", "--write-old-tests"])
+    assert {_, 0} = mix(project, ["pluck.check"])
+  end
+end

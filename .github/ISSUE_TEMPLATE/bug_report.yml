@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a problem with Pluck
+labels: [bug]
+body:
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what happened, with the output.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: A small test that reproduces it
+      render: elixir
+  - type: input
+    id: pluck
+    attributes:
+      label: Pluck version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: elixir
+    attributes:
+      label: Output of `elixir --version`
+    validations:
+      required: true

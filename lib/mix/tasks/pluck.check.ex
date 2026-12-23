@@ -1,0 +1,132 @@
+defmodule Mix.Tasks.Pluck.Check do
+  @shortdoc "Checks that tests name a function, and that each function's tests share a file"
+  @moduledoc """
+  Checks the tests that carry a tag you choose. Each must name the function it checks, and in each
+  app the tests that name the same function must sit in one file.
+
+      config :pluck, one_file_per_function: [topic: :money]
+
+      mix pluck.check
+
+  It lists the tests with `mix test --dry-run` and runs none of them.
+
+  The tests you already have are left alone. When you turn the check on, write them down once and
+  commit the file:
+
+      mix pluck.check --write-old-tests
+
+  A test is known by its module and name, so an old test that changes either counts as new.
+  """
+  use Mix.Task
+
+  @old_tests "pluck_old_tests.txt"
+
+  @impl true
+  def run(args), do: if(Pluck.Run.inside?(), do: :ok, else: check(args))
+
+  defp check([]) do
+    covered = covered()
+    old = old_tests()
+    new? = &(key(&1) not in old)
+
+    case Enum.sort(no_label(covered, new?)) ++ Enum.sort(second_file(covered, new?)) do
+      [] ->
+        Mix.shell().info("Tests checked: #{length(covered)}")
+
+      problems ->
+        Mix.raise(Enum.join(["Pluck refused #{length(problems)}:" | problems], "\n\n  "))
+    end
+  end
+
+  defp check(["--write-old-tests"]) do
+    # Writing it again would forgive every test added since.
+    if File.exists?(@old_tests), do: Mix.raise("#{Path.expand(@old_tests)} is already written")
+
+    lines = for test <- covered(), uniq: true, do: key(test) <> "\n"
+    File.write!(@old_tests, Enum.sort(lines))
+    Mix.shell().info("Tests written to #{@old_tests}: #{length(lines)}. Commit the file.")
+  end
+
+  defp check(_args), do: Mix.raise("usage: mix pluck.check [--write-old-tests]")
+
+  defp no_label(covered, new?) do
+    for test <- covered, test.labels == [], new?.(test) do
+      "#{Pluck.Run.where(test)}\n    names no function. Put `checks &Module.function/arity` on the line above it."
+    end
+  end
+
+  defp second_file(covered, new?) do
+    by_function =
+      covered
+      |> Enum.flat_map(fn test -> for mfa <- test.labels, do: {{test.app, mfa}, test} end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    for {{_app, mfa}, tests} <- by_function,
+        home = home(tests, new?),
+        test <- tests,
+        test.file != home,
+        new?.(test) do
+      "#{Pluck.Run.where(test)}\n    checks #{Pluck.name(mfa)}, whose tests are in #{Path.relative_to_cwd(home)}. It belongs there."
+    end
+  end
+
+  defp covered do
+    if Pluck.Listing.chosen() == [] do
+      Mix.raise(
+        "say which tests to check, such as: config :pluck, one_file_per_function: [topic: :money]"
+      )
+    end
+
+    case Pluck.Run.collect(Pluck.Listing, ["--dry-run"]) do
+      {0, tests} -> tests
+      {_status, _tests} -> Mix.raise("the tests could not be listed, see above")
+    end
+  end
+
+  defp old_tests do
+    case File.read(@old_tests) do
+      {:ok, text} ->
+        text |> String.split("\n", trim: true) |> MapSet.new()
+
+      {:error, _} ->
+        Mix.raise(
+          "there is no #{Path.expand(@old_tests)}. Run `mix pluck.check --write-old-tests` once, " <>
+            "so the tests you already have are left alone, and commit it"
+        )
+    end
+  end
+
+  defp key(test), do: "#{inspect(test.module)} #{test.name}"
+
+  # The file that had a test for the function first: one with an old test, then the earliest as git
+  # remembers it. Without git's answer it is the file with the most of them.
+  defp home(tests, new?) do
+    case Enum.group_by(tests, & &1.file) do
+      files when map_size(files) == 1 ->
+        hd(tests).file
+
+      files ->
+        files
+        |> Enum.min_by(fn {file, tests} ->
+          written = Enum.map(tests, &written_at(file, &1.line))
+          {Enum.all?(tests, new?), Enum.min(written), -length(tests), file}
+        end)
+        |> elem(0)
+    end
+  end
+
+  defp written_at(file, line) do
+    args = ["blame", "--porcelain", "-L", "#{line},#{line}", "--", file]
+    # In a git hook, GIT_DIR would make git take the test's folder for the top of the repository.
+    opts = [cd: Path.dirname(file), env: [{"GIT_DIR", nil}], stderr_to_stdout: true]
+
+    with git when git != nil <- System.find_executable("git"),
+         {out, 0} <- System.cmd(git, args, opts),
+         [_, time] <- Regex.run(~r/^author-time (\d+)$/m, out) do
+      String.to_integer(time)
+    else
+      # Later than any time, since an atom sorts after every number.
+      _ -> :unknown
+    end
+  end
+end
