@@ -24,7 +24,7 @@ defmodule Pluck.MadeProject do
     defmodule Made.MixProject do
       use Mix.Project
       def project, do: [apps_path: "apps", version: "0.1.0", deps: [], aliases: [ready: ["test", "pluck.check"]]]
-      def cli, do: [preferred_envs: ["pluck.check": :test, "pluck.callers": :test, ready: :test]]
+      def cli, do: [preferred_envs: ["pluck.check": :test, "pluck.callers": :test, "pluck.itall": :test, "pluck.tests": :test, ready: :test]]
     end
     """)
 
@@ -43,17 +43,20 @@ defmodule Pluck.MadeProject do
       def add(a, b), do: a + b
       def take(a, b), do: a - b
       def close(account), do: account
+
+      def on("open", _params), do: :opened
+      def on({:closed, _id}, _params), do: :closed
+      def on(_event, _params), do: :ignored
       def fee(amount, opts \\\\ []), do: div(amount, opts[:share] || 100)
 
       # Hands the work to a process of the app's own, which the caller did not start and which
-      # says who it works for, as a page does. It stays up after the work.
+      # says who it works for, as a page does. It ends with the work, so nobody can ask it later.
       def in_background(work) do
         me = self()
 
         Task.Supervisor.start_child(Bank.Tasks, fn ->
           work.()
           send(me, :worked)
-          Process.sleep(:infinity)
         end)
 
         receive do
@@ -73,6 +76,8 @@ defmodule Pluck.MadeProject do
     write(made, "apps/shop/lib/shop.ex", """
     defmodule Shop do
       def total(prices), do: Enum.reduce(prices, 0, &Bank.add/2)
+      def paid(prices, opts \\\\ []), do: prices |> total() |> less(opts[:off] || 0)
+      defp less(sum, off), do: Bank.take(sum, off)
     end
     """)
 

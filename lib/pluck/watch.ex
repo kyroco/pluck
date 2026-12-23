@@ -1,29 +1,29 @@
 defmodule Pluck.Watch do
   @moduledoc false
-  # Follows one labeled test while it runs, and fails it when a function it names was never called.
+  # Follows each labeled test while it runs, and fails it when a function it names was never called.
+  #
+  # One process does this for the whole run, with one trace session. Opening a session takes
+  # milliseconds in which no other test can open one, so a session for each test would make a large
+  # suite wait. A function is traced from the first test that names it to the end of the run.
+  use GenServer
 
   def start(context) do
     case Pluck.labels(context) do
       [] -> :ok
-      functions -> start(self(), functions)
+      labels -> start(self(), labels)
     end
   end
 
-  defp start(test, functions) do
-    ready = make_ref()
-    {watcher, monitor} = spawn_monitor(fn -> init(test, ready, functions) end)
+  defp start(test, labels) do
+    # Not linked: it outlives the test that happens to be the first.
+    with {:error, {:already_started, _}} <- GenServer.start(__MODULE__, nil, name: __MODULE__),
+         do: :ok
 
-    missing =
-      receive do
-        {^ready, missing} -> missing
-        {:DOWN, ^monitor, _, _, why} -> raise "Pluck could not follow this test: #{inspect(why)}"
-      end
-
-    Process.demonitor(monitor, [:flush])
+    missing = GenServer.call(__MODULE__, {:watch, test, labels}, :infinity)
 
     ExUnit.Callbacks.on_exit(fn ->
-      called = finish(watcher)
-      problems = for mfa <- functions, why = problem(mfa, missing, called), do: why
+      called = GenServer.call(__MODULE__, {:finish, test}, :infinity)
+      problems = for label <- labels, why = problem(label, missing, called), do: why
 
       # No stack trace: it would show only Pluck, and the test's own line is printed already.
       if problems != [],
@@ -31,107 +31,204 @@ defmodule Pluck.Watch do
     end)
   end
 
-  defp problem(mfa, missing, called) do
-    cond do
-      mfa in missing ->
-        "This test is labeled as checking #{Pluck.name(mfa)}, and there is no such function." <>
-          instead(mfa, called)
+  defp problem(label, missing, called) do
+    labeled = "This test is labeled as checking #{Pluck.name(label)}"
+    mfa = Pluck.mfa(label)
 
-      not is_map_key(called, mfa) ->
-        "This test is labeled as checking #{Pluck.name(mfa)}, and never called it." <>
-          instead(mfa, called)
+    cond do
+      is_map_key(called, label) ->
+        nil
+
+      mfa in missing ->
+        "#{labeled}, and there is no such function.#{instead(mfa, called)}"
+
+      is_map_key(called, mfa) ->
+        "#{labeled}. It called #{Pluck.name(mfa)}, but never with those values."
 
       true ->
-        nil
+        "#{labeled}, and never called it.#{instead(mfa, called)}"
     end
   end
 
   # A function with a default argument has a name for each arity, and a label often has the wrong one.
   defp instead({module, function, _}, called) do
-    case for {{^module, ^function, _} = mfa, true} <- called, do: Pluck.name(mfa) do
+    case for {{^module, ^function, arity} = mfa, true} when is_integer(arity) <- called,
+             do: Pluck.name(mfa) do
       [] -> ""
       names -> " It called #{names |> Enum.sort() |> Enum.join(" and ")}."
     end
   end
 
-  defp init(test, ready, functions) do
-    # `own` follows the test and every process it starts, so a helper that ends at once still
-    # counts. `all` sees every process, for a page or a helper that a supervisor starts.
-    own = :trace.session_create(:pluck_own, self(), [])
-    all = :trace.session_create(:pluck_all, self(), [])
+  # `tests` holds what each running test has called, and the processes to forget when it ends.
+  # `spawned` is the test whose process started this one, itself or through others. `noted` is who a
+  # process says it works for, when that is a running test. `strangers` work for none of them.
+  @impl true
+  def init(nil) do
+    session = :trace.session_create(:pluck, self(), [])
+    Pluck.Names.trace(session)
 
-    missing =
-      for {module, _, _} = mfa <- functions,
-          not Code.ensure_loaded?(module) or
-            Enum.any?([own, all], &(:trace.function(&1, mfa, true, [:local]) == 0)),
-          do: mfa
+    # `:arity` keeps the arguments, which can hold private data, out of the trace.
+    :trace.process(session, :all, true, [:call, :arity])
 
-    for {module, function, _} <- functions,
-        session <- [own, all],
-        do: :trace.function(session, {module, function, :_}, true, [:local])
-
-    # `:arity` keeps the arguments, which can hold private data, out of the trace. The time stamp
-    # is only how a message says it came from `own`.
-    :trace.process(own, test, true, [:call, :arity, :set_on_spawn, :monotonic_timestamp])
-    :trace.process(all, :all, true, [:call, :arity])
-    send(test, {ready, missing})
-    loop({own, all}, test, %{})
+    {:ok,
+     %{
+       session: session,
+       values: %{},
+       tests: %{},
+       spawned: %{},
+       noted: %{},
+       strangers: MapSet.new(),
+       finishing: %{}
+     }}
   end
 
-  defp loop({own, all} = sessions, test, called) do
-    receive do
-      {:finish, from, ref} ->
-        called = drain(:trace.delivered(own, :all), test, called)
-        called = drain(:trace.delivered(all, :all), test, called)
-        Enum.each([own, all], &:trace.session_destroy/1)
-        send(from, {ref, called})
+  @impl true
+  def handle_call({:watch, test, labels}, _from, state) do
+    mfas = labels |> Enum.map(&Pluck.mfa/1) |> Enum.uniq()
+    missing = Enum.reject(mfas, &Pluck.Functions.exists?/1)
+    state = Enum.reduce(mfas -- missing, state, &trace(&1, labels, &2))
 
-      message ->
-        loop(sessions, test, note(message, test, called))
+    # Every process the test starts reports itself first, and passes that on to those it starts.
+    :trace.process(state.session, test, true, [:procs, :set_on_spawn])
+    state = put_in(state.tests[test], %{called: %{}, processes: []})
+    {:reply, missing, %{state | strangers: MapSet.new()}}
+  end
+
+  # Answered once every call made up to now has been reported.
+  def handle_call({:finish, test}, from, state) do
+    delivered = :trace.delivered(state.session, :all)
+    {:noreply, put_in(state.finishing[delivered], {test, from})}
+  end
+
+  # Traces the function in every arity, for the message about a wrong one. That is done once, and
+  # again when a test loaded the module anew, which drops the trace without a word. The labels that
+  # name values keep their order, since the VM's reports go by it.
+  defp trace({module, function, _} = mfa, labels, state) do
+    known = Map.get(state.values, mfa, [])
+
+    values =
+      Enum.uniq(known ++ for(label <- labels, label != mfa, Pluck.mfa(label) == mfa, do: label))
+
+    lost? = :trace.info(state.session, mfa, :traced) != {:traced, :local}
+
+    if lost? do
+      :trace.function(state.session, {module, function, :_}, true, [:local])
+
+      for {{^module, ^function, _} = other, [_ | _] = values} <- state.values,
+          other != mfa,
+          do: :trace.function(state.session, other, match(other, values), [:local])
+    end
+
+    if values != [] and (lost? or values != known),
+      do: :trace.function(state.session, mfa, match(mfa, values), [:local])
+
+    put_in(state.values[mfa], values)
+  end
+
+  # The VM compares the arguments and sends only which labels they fit, one true or false for each.
+  defp match({_, _, arity}, labels) do
+    variables = for n <- 1..arity, do: :"$#{n}"
+
+    fits =
+      for {_, _, args} <- labels do
+        variables |> Enum.zip(args) |> Enum.flat_map(&conditions/1) |> all()
+      end
+
+    [{variables, [], [{:message, fits}]}]
+  end
+
+  defp conditions({_at, :_}), do: []
+
+  defp conditions({at, tuple}) when is_tuple(tuple) do
+    size = tuple_size(tuple)
+    parts = for n <- 1..size//1, do: {{:element, n, at}, elem(tuple, n - 1)}
+    [{:is_tuple, at}, {:"=:=", {:size, at}, size} | Enum.flat_map(parts, &conditions/1)]
+  end
+
+  defp conditions({at, value}), do: [{:"=:=", at, {:const, value}}]
+
+  # Stops at the first that is false, so `element` never reads past a shorter tuple.
+  defp all([condition]), do: condition
+  defp all([condition | rest]), do: {:andalso, condition, all(rest)}
+
+  @impl true
+  def handle_info({:trace, pid, :call, {:erlang, :put, 2}, {_name, who} = name}, state) do
+    tests = Enum.filter(who, &is_map_key(state.tests, &1))
+
+    if tests == [] and not is_map_key(state.noted, pid) do
+      {:noreply, state}
+    else
+      state = %{state | noted: Pluck.Names.note(state.noted, pid, name)}
+      state = %{state | strangers: MapSet.delete(state.strangers, pid)}
+      {:noreply, Enum.reduce(tests, state, &remember(&2, &1, pid))}
     end
   end
 
-  defp drain(delivered, test, called) do
-    receive do
-      {:trace_delivered, :all, ^delivered} ->
-        called
+  def handle_info({:trace, pid, :call, mfa}, state), do: {:noreply, credit(pid, [mfa], state)}
 
-      message when elem(message, 0) != :trace_delivered ->
-        drain(delivered, test, note(message, test, called))
+  def handle_info({:trace, pid, :call, mfa, fits}, state) do
+    labels = for {label, true} <- Enum.zip(state.values[mfa], fits), do: label
+    {:noreply, credit(pid, [mfa | labels], state)}
+  end
+
+  def handle_info({:trace, pid, :spawned, parent, _mfa}, state) do
+    case if(is_map_key(state.tests, parent), do: parent, else: state.spawned[parent]) do
+      nil -> {:noreply, state}
+      test -> {:noreply, remember(put_in(state.spawned[pid], test), test, pid)}
     end
   end
 
-  defp note({:trace_ts, _pid, :call, mfa, _at}, _test, called), do: Map.put(called, mfa, true)
+  def handle_info({:trace_delivered, :all, delivered}, state) do
+    {{test, from}, state} = pop_in(state.finishing[delivered])
+    {%{called: called, processes: processes}, state} = pop_in(state.tests[test])
+    GenServer.reply(from, called)
 
-  defp note({:trace, pid, :call, mfa}, test, called) do
-    if pid == test or test in helped(pid), do: Map.put(called, mfa, true), else: called
+    {ours, noted} = Map.split(state.noted, processes)
+
+    others =
+      Map.filter(ours, fn {_, names} ->
+        names |> Map.values() |> Enum.concat() |> Enum.any?(&is_map_key(state.tests, &1))
+      end)
+
+    spawned = Map.drop(state.spawned, processes)
+    {:noreply, %{state | spawned: spawned, noted: Map.merge(noted, others)}}
   end
 
-  @doc false
-  # The processes this one says it works for, nearest first: a page or a task names the test that
-  # started it. Empty once the process is gone.
-  def helped(pid) do
-    case Process.info(pid, :dictionary) do
-      {:dictionary, notes} ->
-        Keyword.get(notes, :"$callers", []) ++ Keyword.get(notes, :"$ancestors", [])
+  # The rest of what `:procs` reports, such as links and exits.
+  def handle_info(_message, state), do: {:noreply, state}
 
-      nil ->
+  defp remember(state, test, pid), do: update_in(state.tests[test].processes, &[pid | &1])
+
+  defp credit(_pid, _called, %{tests: tests} = state) when tests == %{}, do: state
+
+  defp credit(pid, called, state) do
+    case works_for(pid, state) do
+      [] ->
+        %{state | strangers: MapSet.put(state.strangers, pid)}
+
+      tests ->
+        called = Map.new(called, &{&1, true})
+
+        Enum.reduce(
+          tests,
+          state,
+          &update_in(&2.tests[&1].called, fn c -> Map.merge(c, called) end)
+        )
+    end
+  end
+
+  defp works_for(pid, state) do
+    cond do
+      is_map_key(state.tests, pid) ->
+        [pid]
+
+      MapSet.member?(state.strangers, pid) ->
         []
-    end
-  end
 
-  defp finish(watcher) do
-    ref = make_ref()
-    monitor = Process.monitor(watcher)
-    send(watcher, {:finish, self(), ref})
-
-    receive do
-      {^ref, called} ->
-        Process.demonitor(monitor, [:flush])
-        called
-
-      {:DOWN, ^monitor, _, _, why} ->
-        raise "Pluck stopped following this test: #{inspect(why)}"
+      true ->
+        [state.spawned[pid] | Pluck.Names.helped(pid, state.noted)]
+        |> Enum.filter(&is_map_key(state.tests, &1))
+        |> Enum.uniq()
     end
   end
 end

@@ -12,6 +12,12 @@ defmodule Pluck.ApplicationTest do
 
     test "calls it with no label", do: Bank.add(1, 1)
 
+    checks Bank.on("open", _)
+    test "opens", do: Bank.on("open", 1)
+
+    checks Bank.on({:closed, _}, _)
+    test "closes", do: Bank.on({:closed, 1}, 1)
+
     @tag :AWS
     test "has a capital letter tag of its own", do: :ok
     """)
@@ -28,7 +34,13 @@ defmodule Pluck.ApplicationTest do
     assert {ran(out), status} == {["adds", "totals"], 0}
 
     {out, status} = mix(project, ["test", "--trace", "--only", "Bank"])
-    assert {ran(out), status} == {["adds", "takes", "totals"], 0}
+    assert {ran(out), status} == {["adds", "closes", "opens", "takes", "totals"], 0}
+
+    {out, status} = mix(project, ["test", "--trace", "--only", "Bank.on/2"])
+    assert {ran(out), status} == {["closes", "opens"], 0}
+
+    {out, status} = mix(project, ["test", "--trace", "--only", ~s|Bank.on("open", _)|])
+    assert {ran(out), status} == {["opens"], 0}
 
     {out, status} = mix(project, ["test", "--trace", "--only", "AWS"])
     assert {ran(out), status} == {["has a capital letter tag of its own"], 0}
@@ -45,5 +57,11 @@ defmodule Pluck.ApplicationTest do
 
     assert status != 0
     assert out =~ ~s(mix pluck.callers "Bank.close/1")
+
+    # Mix splits what `--only` is given at its first colon, and would find nothing without a word.
+    {out, status} = mix(project, ["test", "--only", "Bank.on({:closed, _}, _)"])
+
+    assert status != 0
+    assert out =~ ~s(mix test --only "Bank.on/2")
   end
 end

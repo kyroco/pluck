@@ -22,34 +22,83 @@ defmodule Pluck do
     end
   end
 
-  @doc "Labels the next test with the function it checks, written `&Module.function/arity`."
+  @doc """
+  Labels the next test with the function it checks, written `&Module.function/arity`.
+
+  A function that does many jobs, such as `handle_event/3`, can be named with the values that pick
+  one of them, written like the call:
+
+      checks SignupLive.handle_event("register", _, _)
+      checks Page.handle_info({:saved, _}, _)
+
+  Each argument is a plain value, a tuple of them, or `_` for any value.
+  """
+  defmacro checks({{:., _, [module, function]}, _, args}) when is_atom(function) do
+    args = Enum.map(args, &value(&1, __CALLER__))
+
+    quote do:
+            @tag(
+              Pluck.__label__({unquote(module), unquote(function), unquote(Macro.escape(args))})
+            )
+  end
+
   defmacro checks(function) do
     quote do: @tag(Pluck.__label__(unquote(function)))
   end
 
-  # The names are tags of their own, so plain `mix test --only` finds them. ExUnit turns a tag's
-  # value into text for some filters, which a function does not survive, so the value is a tuple
-  # under a tag that is only ever asked for by its name.
+  # A label is {module, function, arity}, or {module, function, arguments} when it names values, with
+  # `:_` for any. Its names are tags of their own, so plain `mix test --only` finds them. The label
+  # itself sits under a tag beside them, since a test may name a function and one of its events.
   @doc false
+  def __label__({module, function, args}) when is_atom(module) and is_list(args) do
+    label =
+      if Enum.all?(args, &(&1 == :_)),
+        do: {module, function, length(args)},
+        else: {module, function, args}
+
+    names = Enum.uniq([name(label), name(mfa(label)), name(module)])
+
+    [{String.to_atom("pluck " <> name(label)), {__MODULE__, label}}] ++
+      for(name <- names, do: {String.to_atom(name), true})
+  end
+
   def __label__(function) do
     info = is_function(function) && Function.info(function)
 
     unless info && info[:type] == :external do
       raise ArgumentError,
-            "checks takes a function written &Module.function/arity, got: #{inspect(function)}"
+            "checks takes a function written &Module.function/arity, or a call such as " <>
+              "Module.function(\"value\", _), got: #{inspect(function)}"
     end
 
-    {module, _, _} = mfa = {info[:module], info[:name], info[:arity]}
-    [{String.to_atom(name(mfa)), {__MODULE__, mfa}}, {String.to_atom(name(module)), true}]
+    __label__({info[:module], info[:name], List.duplicate(:_, info[:arity])})
   end
 
   @doc false
-  def labels(tags), do: for({_tag, {__MODULE__, mfa}} <- tags, do: mfa)
+  def labels(tags), do: for({_tag, {__MODULE__, label}} <- tags, do: label)
+
+  @doc false
+  def mfa({module, function, args}) when is_list(args), do: {module, function, length(args)}
+  def mfa(mfa), do: mfa
 
   # `:lists` is written without its colon, because `--only` splits a filter at a colon.
   @doc false
+  def name({module, function, args}) when is_list(args),
+    do: "#{name(module)}.#{function}(#{Enum.map_join(args, ", ", &written/1)})"
+
   def name({module, function, arity}), do: "#{name(module)}.#{function}/#{arity}"
   def name(module), do: module |> inspect() |> String.trim_leading(":")
+
+  # As a shell needs it: a label with a string in it goes in single quotes.
+  @doc false
+  def quoted(name), do: if(name =~ ~s("), do: "'#{name}'", else: ~s("#{name}"))
+
+  defp written(:_), do: "_"
+
+  defp written(tuple) when is_tuple(tuple),
+    do: "{#{tuple |> Tuple.to_list() |> Enum.map_join(", ", &written/1)}}"
+
+  defp written(value), do: inspect(value)
 
   @doc false
   def parse(text) do
@@ -61,7 +110,35 @@ defmodule Pluck do
         {:ok, {module, String.to_atom(function), String.to_integer(arity)}}
 
       nil ->
-        :error
+        parse_call(Code.string_to_quoted(text))
     end
+  end
+
+  defp parse_call({:ok, {{:., _, [module, function]}, _, [_ | _] = args}}) do
+    module = with {name, _, nil} <- module, do: name
+
+    [{_, {__MODULE__, label}} | _] =
+      __label__({value(module, nil), function, Enum.map(args, &value(&1, nil))})
+
+    {:ok, label}
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp parse_call(_other), do: :error
+
+  # What an argument of a label stands for. Maps and structs are left out: a label says which job a
+  # function did, and one that matched inside its data would be a test of its own.
+  defp value({:_, _, context}, _env) when is_atom(context), do: :_
+  defp value({:__aliases__, _, parts}, nil), do: Module.concat(parts)
+  defp value({:__aliases__, _, _} = alias, env), do: Macro.expand(alias, env)
+  defp value({:{}, _, values}, env), do: values |> Enum.map(&value(&1, env)) |> List.to_tuple()
+  defp value({one, two}, env), do: {value(one, env), value(two, env)}
+  defp value(plain, _env) when is_binary(plain) or is_atom(plain) or is_number(plain), do: plain
+
+  defp value(other, _env) do
+    raise ArgumentError,
+          "checks takes a plain value, a tuple of them or _ for each argument, got: " <>
+            Macro.to_string(other)
   end
 end

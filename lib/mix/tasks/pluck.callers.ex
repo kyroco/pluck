@@ -5,6 +5,7 @@ defmodule Mix.Tasks.Pluck.Callers do
 
       mix pluck.callers "Shop.Cart.total/1"
       mix pluck.callers "Shop.Cart.total/1" test/shop/cart_test.exs --include slow
+      mix pluck.callers 'ShopWeb.CartLive.handle_event("add", _, _)'
 
   Everything after the function goes to `mix test`, so any set of tests can be searched. A test
   that `mix test` leaves out is not run, and so is not listed.
@@ -20,10 +21,10 @@ defmodule Mix.Tasks.Pluck.Callers do
       end
 
     args = args ++ ["--formatter", "ExUnit.CLIFormatter"]
-    {status, found} = Pluck.Run.collect(Pluck.Callers, args, function)
+    {status, found} = Pluck.Run.collect(Pluck.Callers, args, {:function, mfa})
 
     if :function_exists not in found,
-      do: Mix.raise("no app in this run has a function #{Pluck.name(mfa)}")
+      do: Mix.raise("no app in this run has a function #{Pluck.name(Pluck.mfa(mfa))}")
 
     report(mfa, for({:test, test} <- found, do: test))
     report_no_test(Enum.count(found, &match?({:no_test, _}, &1)))

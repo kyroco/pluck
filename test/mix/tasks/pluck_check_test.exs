@@ -68,10 +68,20 @@ defmodule Mix.Tasks.Pluck.CheckTest do
     assert {_, 0} = mix(project, ["pluck.check", "--write-old-tests"])
     test_file(project, "bank", "again", fee.("fee/1", "fee(100)"))
 
+    # Each event of a function may have a file of its own.
+    for event <- ["open", "other"] do
+      test_file(project, "bank", event, """
+      @tag topic: :money
+      checks Bank.on("#{event}", _)
+      test "#{event}", do: Bank.on("#{event}", 1)
+      """)
+    end
+
     {out, status} = mix(project, ["pluck.check"])
 
     assert status != 0
     assert out =~ ~r/again_test\.exs:\d+ test fee\/1\n.*home_test\.exs/
+    assert out =~ "Pluck refused 1:"
   end
 
   test "the check leaves the tests a project already had alone", %{project: project} do

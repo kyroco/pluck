@@ -77,7 +77,7 @@ defmodule Mix.Tasks.Pluck.Check do
       )
     end
 
-    case Pluck.Run.collect(Pluck.Listing, ["--dry-run"]) do
+    case Pluck.Run.collect(Pluck.Listing, ["--dry-run"], :chosen) do
       {0, tests} -> tests
       {_status, _tests} -> Mix.raise("the tests could not be listed, see above")
     end

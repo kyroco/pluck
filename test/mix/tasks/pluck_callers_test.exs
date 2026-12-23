@@ -38,5 +38,16 @@ defmodule Mix.Tasks.Pluck.CallersTest do
       )
 
     assert {Enum.sort(listed), status} == {Enum.sort(["through the shop" | expected]), 0}
+
+    plain.("bank", "events", """
+    test "opens", do: Bank.on("open", 1)
+    test "closes", do: Bank.on({:closed, 1}, 1)
+    """)
+
+    {out, status} = mix(project, ["pluck.callers", "Bank.on({:closed, _}, _)"])
+
+    assert status == 0
+    assert out =~ "Tests that call Bank.on({:closed, _}, _): 1\n"
+    assert out =~ ~r/_test\.exs:\d+ test closes$/m
   end
 end
