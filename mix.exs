@@ -1,7 +1,7 @@
 defmodule Pluck.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.2.0"
 
   def project do
     [
@@ -22,7 +22,15 @@ defmodule Pluck.MixProject do
 
   def application, do: [mod: {Pluck.Application, []}]
 
-  def cli, do: [preferred_envs: ["pluck.check": :test, "pluck.callers": :test]]
+  def cli,
+    do: [
+      preferred_envs: [
+        "pluck.callers": :test,
+        "pluck.check": :test,
+        "pluck.itall": :test,
+        "pluck.tests": :test
+      ]
+    ]
 
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_env), do: ["lib"]

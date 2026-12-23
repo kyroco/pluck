@@ -7,16 +7,24 @@ defmodule Pluck.Run do
   @out "PLUCK_OUT"
   @given "PLUCK_GIVEN"
 
-  def collect(formatter, args, given \\ "") do
+  # `quiet: true` shows what mix prints only when the run fails.
+  def collect(formatter, args, given, opts \\ []) do
     out =
       Path.join(System.tmp_dir!(), "pluck_#{System.pid()}_#{System.unique_integer([:positive])}")
 
     File.write!(out, "")
 
     try do
-      env = [{@out, out}, {@given, given}, {"MIX_ENV", System.get_env("MIX_ENV", "test")}]
+      env = [
+        {@out, out},
+        {@given, encode(given)},
+        {"MIX_ENV", System.get_env("MIX_ENV", "test")}
+      ]
+
       args = ["pluck.run" | args] ++ ["--formatter", inspect(formatter)]
-      {_, status} = System.cmd("mix", args, env: env, into: IO.stream(), stderr_to_stdout: true)
+      into = if opts[:quiet], do: "", else: IO.stream()
+      {printed, status} = System.cmd("mix", args, env: env, into: into, stderr_to_stdout: true)
+      if opts[:quiet] && status != 0, do: IO.write(printed)
       found = out |> File.stream!() |> Enum.flat_map(&decode/1)
 
       if status == 0 and :started not in found do
@@ -35,19 +43,26 @@ defmodule Pluck.Run do
   # brings that mix back here, and would go round for ever.
   def inside?, do: System.get_env(@out) != nil
 
-  def given, do: System.fetch_env!(@given)
+  def given, do: @given |> System.fetch_env!() |> decode()
 
-  def add(found) do
-    line = found |> :erlang.term_to_binary() |> Base.encode64()
-    File.write!(System.fetch_env!(@out), line <> "\n", [:append])
-  end
+  def add(found), do: File.write!(System.fetch_env!(@out), encode(found) <> "\n", [:append])
 
+  # `functions` are the labels as their author wrote the functions, with every default argument.
   def describe(test) do
-    %{file: test.tags.file, line: test.tags.line, module: test.module, name: test.name}
-    |> Map.put(:labels, Pluck.labels(test.tags))
+    labels = Pluck.labels(test.tags)
+
+    %{
+      file: test.tags.file,
+      line: test.tags.line,
+      module: test.module,
+      name: test.name,
+      labels: labels,
+      functions: labels |> Enum.map(&Pluck.Functions.full/1) |> Enum.uniq()
+    }
   end
 
   def where(test), do: "#{Path.relative_to_cwd(test.file)}:#{test.line} #{test.name}"
 
+  defp encode(term), do: term |> :erlang.term_to_binary([:compressed]) |> Base.encode64()
   defp decode(line), do: line |> String.trim() |> Base.decode64!() |> :erlang.binary_to_term()
 end
