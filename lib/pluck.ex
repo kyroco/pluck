@@ -19,6 +19,18 @@ defmodule Pluck do
     quote do
       import Pluck, only: [checks: 1, unlabeled: 1]
       setup context, do: Pluck.Watch.start(context)
+      Pluck.watch_first(__MODULE__)
+    end
+  end
+
+  @doc false
+  # Moves the setup that `use Pluck` just added before those above it, such as a shared case's, so
+  # that their calls count too. ExUnit keeps the names of a module's setups in this attribute, the
+  # last one first. If a later version doesn't, Pluck's setup stays where it was written.
+  def watch_first(module) do
+    case Module.get_attribute(module, :ex_unit_setup) do
+      [ours | [_ | _] = above] -> Module.put_attribute(module, :ex_unit_setup, above ++ [ours])
+      _ -> :ok
     end
   end
 

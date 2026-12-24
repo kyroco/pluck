@@ -613,7 +613,8 @@ Pluck doesn't see:
 
 - Anything outside the Erlang VM, such as a database function or another program that the test starts. A test of the database itself, such as a constraint, a trigger or a migration, often has no function to name.
 - A call from a server that was running before the test, unless the server says who it is working for. `Task` and LiveView do, also when a server that your test started asks for the task. For a cache that starts with your app, label the public function that the test calls, and not the private one that runs inside the server. When a label fails and the function did run in such a server, the failure says so.
-- A call made in `setup_all`, or in a `setup` that comes before `use Pluck`. When that `setup` is in a case your tests share, put `use Pluck` in the shared case too, above its `setup`. The test file still needs its own.
+- A call made in `setup_all`, which runs before any test. A `setup` counts, also one in a case your tests share.
+- What a database connection does as it opens, such as the function you give Postgrex as `after_connect`. Its library starts connections from a process that began with your app, also when a test starts the pool.
 - A call that the compiler inlined.
 - Which test a call was for, when a server works for several tests in turn and says so each time. `mix pluck.itall` and `mix pluck.callers` list the function under each of those tests. A label can only be fooled by that when the tests run at the same time and call the function very often.
 
