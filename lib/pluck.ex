@@ -17,7 +17,7 @@ defmodule Pluck do
   @doc false
   defmacro __using__(_opts) do
     quote do
-      import Pluck, only: [checks: 1]
+      import Pluck, only: [checks: 1, unlabeled: 1]
       setup context, do: Pluck.Watch.start(context)
     end
   end
@@ -44,6 +44,30 @@ defmodule Pluck do
 
   defmacro checks(function) do
     quote do: @tag(Pluck.__label__(unquote(function)))
+  end
+
+  @doc """
+  Says why the next test names no function, so that nobody has to look again.
+
+      unlabeled "scans the source files for a table name"
+
+  It is for a test that checks no function, or one whose call Pluck can't see.
+  """
+  defmacro unlabeled(reason), do: quote(do: @tag(Pluck.__unlabeled__(unquote(reason))))
+
+  @doc false
+  def __unlabeled__(reason) do
+    unless is_binary(reason) and String.trim(reason) != "" do
+      raise ArgumentError,
+            "unlabeled takes the reason why the test names no function, got: #{inspect(reason)}"
+    end
+
+    [{:"pluck unlabeled", {__MODULE__, :unlabeled, reason}}]
+  end
+
+  @doc false
+  def reason(tags) do
+    with {__MODULE__, :unlabeled, reason} <- tags[:"pluck unlabeled"], do: reason
   end
 
   # A label is {module, function, arity}, or {module, function, arguments} when it names values, with

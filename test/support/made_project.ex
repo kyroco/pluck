@@ -78,6 +78,7 @@ defmodule Pluck.MadeProject do
       def total(prices), do: Enum.reduce(prices, 0, &Bank.add/2)
       def paid(prices, opts \\\\ []), do: prices |> total() |> less(opts[:off] || 0)
       defp less(sum, off), do: Bank.take(sum, off)
+      def owed(prices), do: total(prices)
     end
     """)
 

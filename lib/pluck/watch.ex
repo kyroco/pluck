@@ -8,9 +8,14 @@ defmodule Pluck.Watch do
   use GenServer
 
   def start(context) do
-    case Pluck.labels(context) do
-      [] -> :ok
-      labels -> start(self(), labels)
+    labels = Pluck.labels(context)
+
+    cond do
+      labels == [] -> :ok
+      # The test's module and a case it shares may both use Pluck.
+      Process.put(__MODULE__, :watching) == :watching -> :ok
+      Pluck.reason(context) == nil -> start(self(), labels)
+      true -> raise "this test names a function, and says that it names none. Remove one of them"
     end
   end
 
@@ -45,6 +50,11 @@ defmodule Pluck.Watch do
       is_map_key(called, mfa) ->
         "#{labeled}. It called #{Pluck.name(mfa)}, but never with those values."
 
+      is_map_key(called, {:elsewhere, label}) ->
+        "#{labeled}, and never called it. It did run meanwhile, in a process that works for no " <>
+          "test, such as a server that started with the app. If this test asked that server, name " <>
+          "the function it asked with."
+
       true ->
         "#{labeled}, and never called it.#{instead(mfa, called)}"
     end
@@ -59,25 +69,31 @@ defmodule Pluck.Watch do
     end
   end
 
-  # `tests` holds what each running test has called, and the processes to forget when it ends.
-  # `spawned` is the test whose process started this one, itself or through others. `noted` is who a
-  # process says it works for, when that is a running test. `strangers` work for none of them.
+  # `tests` holds, for each running test, its labels, what it has called, and the counts of the busy
+  # functions it names from before it began. `spawned` is the test whose process started this one,
+  # itself or through others. `strangers` work for no running test, and `elsewhere` is when one of
+  # them last called each function, in calls heard.
   @impl true
   def init(nil) do
+    Pluck.Counts.keep_up()
     session = :trace.session_create(:pluck, self(), [])
-    Pluck.Names.trace(session)
 
     # `:arity` keeps the arguments, which can hold private data, out of the trace.
     :trace.process(session, :all, true, [:call, :arity])
+    names = Pluck.Names.trace(session)
 
     {:ok,
      %{
        session: session,
        values: %{},
+       heard: 0,
+       busy: MapSet.new(),
        tests: %{},
        spawned: %{},
-       noted: %{},
+       names: names,
+       room: 10_000,
        strangers: MapSet.new(),
+       elsewhere: %{},
        finishing: %{}
      }}
   end
@@ -87,10 +103,15 @@ defmodule Pluck.Watch do
     mfas = labels |> Enum.map(&Pluck.mfa/1) |> Enum.uniq()
     missing = Enum.reject(mfas, &Pluck.Functions.exists?/1)
     state = Enum.reduce(mfas -- missing, state, &trace(&1, labels, &2))
+    busy = Enum.filter(mfas -- missing, &(&1 in state.busy))
+    before = Map.new(busy, &{&1, Pluck.Counts.read(state.session, &1)})
 
     # Every process the test starts reports itself first, and passes that on to those it starts.
     :trace.process(state.session, test, true, [:procs, :set_on_spawn])
-    state = put_in(state.tests[test], %{called: %{}, processes: []})
+
+    state =
+      put_in(state.tests[test], %{labels: labels, called: %{}, before: before, since: state.heard})
+
     {:reply, missing, %{state | strangers: MapSet.new()}}
   end
 
@@ -109,24 +130,43 @@ defmodule Pluck.Watch do
     values =
       Enum.uniq(known ++ for(label <- labels, label != mfa, Pluck.mfa(label) == mfa, do: label))
 
-    lost? = :trace.info(state.session, mfa, :traced) != {:traced, :local}
+    state = put_in(state.values[mfa], values)
 
-    if lost? do
+    if lost?(mfa, state) do
       :trace.function(state.session, {module, function, :_}, true, [:local])
 
-      for {{^module, ^function, _} = other, [_ | _] = values} <- state.values,
-          other != mfa,
-          do: :trace.function(state.session, other, match(other, values), [:local])
+      for {{^module, ^function, _} = arity, _} <- state.values do
+        if arity in state.busy, do: Pluck.Counts.trace(state.session, arity)
+        report(arity, state)
+      end
+    else
+      if values != known, do: report(mfa, state)
     end
 
-    if values != [] and (lost? or values != known),
-      do: :trace.function(state.session, mfa, match(mfa, values), [:local])
+    state
+  end
 
-    put_in(state.values[mfa], values)
+  defp lost?(mfa, state) do
+    if mfa in state.busy,
+      do: not Pluck.Counts.on?(state.session, mfa),
+      else: :trace.info(state.session, mfa, :traced) != {:traced, :local}
+  end
+
+  # Which calls send a message: all, or for a busy function only those with values a label names.
+  defp report(mfa, state) do
+    busy? = mfa in state.busy
+
+    match =
+      case state.values[mfa] || [] do
+        [] -> not busy?
+        labels -> match(mfa, labels, busy?)
+      end
+
+    :trace.function(state.session, mfa, match, [:local])
   end
 
   # The VM compares the arguments and sends only which labels they fit, one true or false for each.
-  defp match({_, _, arity}, labels) do
+  defp match({_, _, arity}, labels, only_fitting?) do
     variables = for n <- 1..arity, do: :"$#{n}"
 
     fits =
@@ -134,7 +174,8 @@ defmodule Pluck.Watch do
         variables |> Enum.zip(args) |> Enum.flat_map(&conditions/1) |> all()
       end
 
-    [{variables, [], [{:message, fits}]}]
+    guards = if only_fitting?, do: [List.to_tuple([:orelse | fits])], else: []
+    [{variables, guards, [{:message, fits}]}]
   end
 
   defp conditions({_at, :_}), do: []
@@ -152,59 +193,48 @@ defmodule Pluck.Watch do
   defp all([condition | rest]), do: {:andalso, condition, all(rest)}
 
   @impl true
-  def handle_info({:trace, pid, :call, {:erlang, :put, 2}, {_name, who} = name}, state) do
-    tests = Enum.filter(who, &is_map_key(state.tests, &1))
-
-    if tests == [] and not is_map_key(state.noted, pid) do
-      {:noreply, state}
-    else
-      state = %{state | noted: Pluck.Names.note(state.noted, pid, name)}
-      state = %{state | strangers: MapSet.delete(state.strangers, pid)}
-      {:noreply, Enum.reduce(tests, state, &remember(&2, &1, pid))}
-    end
+  def handle_info({:trace, pid, :call, {:erlang, :put, 2}, name}, state) do
+    names = Pluck.Names.note(state.names, pid, name)
+    {:noreply, %{state | names: names, strangers: MapSet.delete(state.strangers, pid)}}
   end
 
-  def handle_info({:trace, pid, :call, mfa}, state), do: {:noreply, credit(pid, [mfa], state)}
+  def handle_info({:trace, pid, :call, mfa}, state),
+    do: {:noreply, pid |> credit([mfa], state) |> heard(mfa)}
 
   def handle_info({:trace, pid, :call, mfa, fits}, state) do
     labels = for {label, true} <- Enum.zip(state.values[mfa], fits), do: label
-    {:noreply, credit(pid, [mfa | labels], state)}
+    {:noreply, pid |> credit([mfa | labels], state) |> heard(mfa)}
   end
 
   def handle_info({:trace, pid, :spawned, parent, _mfa}, state) do
     case if(is_map_key(state.tests, parent), do: parent, else: state.spawned[parent]) do
-      nil -> {:noreply, state}
-      test -> {:noreply, remember(put_in(state.spawned[pid], test), test, pid)}
+      nil ->
+        {:noreply, state}
+
+      test ->
+        state = %{state | strangers: MapSet.delete(state.strangers, pid)}
+        {:noreply, put_in(state.spawned[pid], test)}
     end
   end
 
   def handle_info({:trace_delivered, :all, delivered}, state) do
     {{test, from}, state} = pop_in(state.finishing[delivered])
-    {%{called: called, processes: processes}, state} = pop_in(state.tests[test])
-    GenServer.reply(from, called)
+    GenServer.reply(from, called(test, state))
 
-    {ours, noted} = Map.split(state.noted, processes)
-
-    others =
-      Map.filter(ours, fn {_, names} ->
-        names |> Map.values() |> Enum.concat() |> Enum.any?(&is_map_key(state.tests, &1))
-      end)
-
-    spawned = Map.drop(state.spawned, processes)
-    {:noreply, %{state | spawned: spawned, noted: Map.merge(noted, others)}}
+    tests = Map.delete(state.tests, test)
+    spawned = Map.reject(state.spawned, fn {_, by} -> by == test end)
+    {:noreply, make_room(%{state | tests: tests, spawned: spawned})}
   end
 
   # The rest of what `:procs` reports, such as links and exits.
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp remember(state, test, pid), do: update_in(state.tests[test].processes, &[pid | &1])
-
-  defp credit(_pid, _called, %{tests: tests} = state) when tests == %{}, do: state
-
   defp credit(pid, called, state) do
-    case works_for(pid, state) do
+    case if(MapSet.member?(state.strangers, pid), do: [], else: works_for(pid, state)) do
       [] ->
-        %{state | strangers: MapSet.put(state.strangers, pid)}
+        now = Map.new(called, &{&1, state.heard})
+        elsewhere = Map.merge(state.elsewhere, now)
+        %{state | strangers: MapSet.put(state.strangers, pid), elsewhere: elsewhere}
 
       tests ->
         called = Map.new(called, &{&1, true})
@@ -217,18 +247,68 @@ defmodule Pluck.Watch do
     end
   end
 
+  defp works_for(pid, %{tests: tests}) when is_map_key(tests, pid), do: [pid]
+
   defp works_for(pid, state) do
-    cond do
-      is_map_key(state.tests, pid) ->
-        [pid]
+    [state.spawned[pid] | Pluck.Names.now(state.names, pid)]
+    |> Enum.filter(&is_map_key(state.tests, &1))
+    |> Enum.uniq()
+  end
 
-      MapSet.member?(state.strangers, pid) ->
-        []
+  # The counts start before the messages stop, so no call falls between them. They start at zero,
+  # so they hold nothing from before the tests that run now.
+  defp heard(state, mfa) do
+    state = %{state | heard: state.heard + 1}
 
-      true ->
-        [state.spawned[pid] | Pluck.Names.helped(pid, state.noted)]
-        |> Enum.filter(&is_map_key(state.tests, &1))
-        |> Enum.uniq()
+    if mfa not in state.busy and Pluck.Counts.behind?(state.heard) do
+      Pluck.Counts.trace(state.session, mfa)
+      state = update_in(state.busy, &MapSet.put(&1, mfa))
+      report(mfa, state)
+      state
+    else
+      state
     end
   end
+
+  # When the test loaded the module of a label again, nothing followed the new code. The label gets
+  # the benefit of the doubt.
+  defp called(test, state) do
+    %{labels: labels, called: called, before: before, since: since} = state.tests[test]
+
+    others =
+      for label <- labels,
+          not is_map_key(called, label),
+          mfa = Pluck.mfa(label),
+          Pluck.Functions.exists?(mfa),
+          into: %{} do
+        cond do
+          lost?(mfa, state) -> {label, true}
+          mfa in state.busy and counted?(mfa, before[mfa], test, state) -> {mfa, true}
+          Map.get(state.elsewhere, label, -1) >= since -> {{:elsewhere, label}, true}
+          true -> {nil, true}
+        end
+      end
+
+    others |> Map.delete(nil) |> Map.merge(called)
+  end
+
+  defp counted?(mfa, before, test, state) do
+    state.session
+    |> Pluck.Counts.read(mfa)
+    |> Enum.any?(fn {pid, count} -> count != before[pid] and worked_for?(pid, test, state) end)
+  end
+
+  # The counts don't say when a process called, so a server that changed who it works for since the
+  # test began counts for each of them.
+  defp worked_for?(pid, test, state) do
+    pid == test or state.spawned[pid] == test or Pluck.Names.ever?(state.names, pid, test)
+  end
+
+  # Names add up over a long run, and those of processes that have ended soon say nothing.
+  defp make_room(%{names: names, room: room} = state) when map_size(names) > room do
+    names = Pluck.Names.forget(names, state.tests)
+    %{state | names: names, room: max(10_000, 2 * map_size(names))}
+  end
+
+  defp make_room(state), do: state
 end

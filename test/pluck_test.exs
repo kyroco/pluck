@@ -82,18 +82,196 @@ defmodule PluckTest do
     assert out =~ ~s|checking Bank.on("open", _), and never called it.|
   end
 
+  # Pluck follows a function in another way once calls pile up faster than it reads them, as they
+  # do here while it is held.
+  defp busy do
+    """
+    (held =
+       for pid <- Process.list(),
+           {module, _, _} <- [:proc_lib.translate_initial_call(pid)],
+           module == Pluck.Watch,
+           do: pid
+
+     Enum.each(held, &:sys.suspend/1)
+     for(_ <- 1..20_000, do: Bank.add(1, 1))
+     Enum.each(held, &:sys.resume/1)
+     for(pid <- held, do: true = {Bank, :add, 2} in :sys.get_state(pid).busy))
+    """
+  end
+
+  test "a function that tests call very often leaves nothing waiting, labeled or mapped",
+       %{project: project} do
+    for n <- 1..4 do
+      test_file(project, "bank", "busy#{n}", """
+      checks &Bank.add/2
+      test "busy #{n}" do
+        for n <- 1..1_000_000, do: Bank.add(n, n)
+        waiting = for pid <- Process.list(), {_, n} <- [Process.info(pid, :message_queue_len)], do: n
+        assert Enum.max(waiting) < 2_000_000
+      end
+      """)
+    end
+
+    {out, _status} = mix(project, ["test"])
+    assert failed(out) == []
+
+    {out, status} = mix(project, ["pluck.itall"])
+    assert status == 0, out
+    assert out =~ "4 tests run Bank.add/2"
+  end
+
+  test "a server that works for one test after another counts only for the one it works for",
+       %{project: project} do
+    for {name, work} <- [
+          seldom: "Bank.add(1, 1)",
+          often: busy() <> "Bank.add(1, 1)"
+        ] do
+      test_file(project, "bank", "server_#{name}", """
+      setup_all do: {:ok, server: start_supervised!({Agent, fn -> 0 end})}
+
+      defp by(server, work) do
+        me = self()
+        Agent.get(server, fn _ -> {Process.put(:"$callers", [me]), work.()} end)
+      end
+
+      checks &Bank.add/2
+      test "first", %{server: server}, do: by(server, fn -> #{work} end)
+
+      checks &Bank.add/2
+      test "second", %{server: server}, do: by(server, fn -> Bank.take(1, 1) end)
+
+      checks &Bank.add/2
+      test "third", %{server: server}, do: by(server, fn -> Bank.add(1, 1) end)
+      """)
+
+      {out, _status} =
+        mix(project, ["test", "--seed", "0", "apps/bank/test/server_#{name}_test.exs"])
+
+      assert failed(out) == ["second"]
+    end
+  end
+
+  test "a function that ran in a process of no test is named in the failure", %{project: project} do
+    test_file(project, "bank", "server", """
+    setup_all do: {:ok, server: start_supervised!({Agent, fn -> 0 end})}
+
+    checks &Bank.add/2
+    test "asked", %{server: server}, do: Agent.get(server, fn _ -> Bank.add(1, 1) end)
+
+    checks &Bank.add/2
+    test "not asked", do: :ok
+    """)
+
+    {out, _status} = mix(project, ["test", "--seed", "0"])
+
+    assert failed(out) == ["asked", "not asked"]
+    assert out =~ "Bank.add/2, and never called it. It did run meanwhile, in a process that"
+    assert length(String.split(out, "It did run meanwhile")) == 2
+  end
+
+  test "using Pluck twice, as with a shared case that uses it too, changes nothing",
+       %{project: project} do
+    test_file(
+      project,
+      "bank",
+      "twice",
+      """
+      checks &Bank.add/2
+      test "right", do: Bank.add(1, 1)
+
+      checks &Bank.add/2
+      test "wrong", do: :ok
+
+      checks &Bank.add/2
+      test "right after that", do: Bank.add(1, 1)
+      """,
+      "use Pluck\nuse Pluck"
+    )
+
+    {out, _status} = mix(project, ["test", "--seed", "0"])
+
+    assert failed(out) == ["wrong"]
+  end
+
+  test "a test says why it has no label, and then it can't have one", %{project: project} do
+    test_file(project, "bank", "why", """
+    unlabeled "reads a settings file"
+    test "says why", do: :ok
+
+    checks &Bank.add/2
+    unlabeled "reads a settings file"
+    test "says both", do: Bank.add(1, 1)
+    """)
+
+    {out, _status} = mix(project, ["test"])
+    assert failed(out) == ["says both"]
+
+    test_file(project, "bank", "empty", """
+    unlabeled " "
+    test "says nothing", do: :ok
+    """)
+
+    {out, status} = mix(project, ["test"])
+    assert status != 0
+    assert out =~ "unlabeled takes the reason why the test names no function"
+  end
+
+  test "a process that an earlier setup started counts", %{project: project} do
+    test_file(
+      project,
+      "bank",
+      "earlier",
+      """
+      checks &Bank.add/2
+      test "one", %{agent: agent}, do: Agent.get(agent, fn _ -> Bank.add(1, 1) end)
+
+      checks &Bank.add/2
+      test "two", %{agent: agent}, do: Agent.get(agent, fn _ -> Bank.add(1, 1) end)
+
+      checks &Bank.add/2
+      test "neither", do: :ok
+      """,
+      """
+      setup do: {:ok, agent: start_supervised!({Agent, fn -> 0 end})}
+      use Pluck
+      """
+    )
+
+    {out, _status} = mix(project, ["test"])
+
+    assert failed(out) == ["neither"]
+  end
+
   test "a function is still followed after a test loads its module again", %{project: project} do
     test_file(project, "bank", "again", """
+    checks &Bank.add/2
+    test "busy", do: #{busy()}
+
     checks Bank.on("open", _)
     test "before", do: Bank.on("open", 1)
 
+    checks &Bank.add/2
     test "load it again" do
+      Bank.add(1, 1)
       :code.purge(Bank)
       {:module, Bank} = :code.load_file(Bank)
     end
 
+    checks &Bank.close/1
+    test "only in the new code" do
+      :code.purge(Bank)
+      {:module, Bank} = :code.load_file(Bank)
+      Bank.close(:account)
+    end
+
     checks &Bank.on/2
     test "after", do: Bank.on("open", 1)
+
+    checks &Bank.add/2
+    test "after, and busy", do: Bank.add(1, 1)
+
+    checks &Bank.add/2
+    test "after, busy and never called", do: :ok
 
     checks Bank.on("open", _)
     test "after, with a value", do: Bank.on("open", 1)
@@ -104,7 +282,16 @@ defmodule PluckTest do
 
     {out, _status} = mix(project, ["test", "--seed", "0"])
 
-    assert failed(out) == ["after, with another value"]
+    assert failed(out) == ["after, busy and never called", "after, with another value"]
+
+    # The map has the calls to the new code, and says that it lost those before.
+    {out, _status} = mix(project, ["pluck.itall", "--seed", "0"])
+    map = File.read!(Path.join(project, "_build/test/pluck_itall.txt"))
+
+    assert out =~ ~r/A test loaded these modules again, .+: Bank$/m
+    assert map =~ ~r/ Bank.on\/2 .+ test after \(labeled\)$/m
+    assert map =~ ~r/ Bank.close\/1 .+ test only in the new code \(labeled\)$/m
+    assert map =~ "Bank.take/2 (maybe called: a test loaded its module again)"
   end
 
   test "a call by the test or by a process working for it passes, and credits no other test",

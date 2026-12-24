@@ -14,6 +14,7 @@ defmodule Mix.Tasks.Pluck.Itall do
   and counts a call from one app's tests into another. Functions that a macro wrote are left out.
   """
   use Mix.Task
+  import Pluck.Report
 
   # How many entries of each list are printed. The file has them all.
   @shown 10
@@ -42,12 +43,13 @@ defmodule Mix.Tasks.Pluck.Itall do
       for({test, _, mfas} <- tests, mfa <- mfas, do: {mfa, test})
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
+    lost = Pluck.Run.lost(found)
     in_no_test = for {:in_no_test, mfas} <- found, mfa <- mfas, into: MapSet.new(), do: mfa
 
     uncalled =
       for {_, mfa, file, line} <- Enum.sort(written),
           not is_map_key(callers, mfa),
-          do: uncalled(mfa, file, line, in_no_test)
+          do: uncalled(mfa, file, line, in_no_test, lost)
 
     same = same(tests, home, callers)
 
@@ -62,12 +64,21 @@ defmodule Mix.Tasks.Pluck.Itall do
       "\nThe whole map, with one function and one test on each line: #{Path.relative_to_cwd(file)}"
     ])
 
+    Pluck.Run.report_lost(found)
+
     if status != 0, do: exit({:shutdown, status})
   end
 
-  defp uncalled(mfa, file, line, in_no_test) do
+  defp uncalled({module, _, _} = mfa, file, line, in_no_test, lost) do
     where = if file, do: "#{Path.relative_to_cwd(file)}:#{line} "
-    note = if mfa in in_no_test, do: " (called, but by no one test, as in a setup_all)"
+
+    note =
+      cond do
+        module in lost -> " (maybe called: a test loaded its module again)"
+        mfa in in_no_test -> " (called, but by no one test, as in a setup_all)"
+        true -> ""
+      end
+
     "#{where}#{Pluck.name(mfa)}#{note}"
   end
 
@@ -119,24 +130,4 @@ defmodule Mix.Tasks.Pluck.Itall do
     "Tests that run exactly the same functions: #{tests}, in #{count(same, "group")}. They may " <>
       "repeat each other or check different things, so read them before you change one"
   end
-
-  defp section(_heading, [], _shown), do: ""
-
-  defp section(heading, entries, shown),
-    do: Enum.map(["\n#{heading}" | cut(Enum.map(entries, &"  #{&1}"), shown, "  ")], &[&1, "\n"])
-
-  defp cut(lines, :all, _indent), do: lines
-
-  defp cut(lines, shown, indent) do
-    case length(lines) - shown do
-      more when more > 0 ->
-        Enum.take(lines, shown) ++ ["#{indent}and #{more} more, in the file below"]
-
-      _ ->
-        lines
-    end
-  end
-
-  defp count([_], noun), do: "1 #{noun}"
-  defp count(list, noun), do: "#{length(list)} #{noun}s"
 end
