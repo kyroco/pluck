@@ -1,0 +1,46 @@
+name: Release
+
+# Publishes to Hex when a version tag is pushed. Hex trusts this file's name and the `release`
+# environment, so no key is stored here. A person approves the release on hex.pm.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29.2.1"
+          version-type: strict
+      - name: The tag is the version in mix.exs
+        run: grep -qxF "  @version \"${GITHUB_REF_NAME#v}\"" mix.exs
+      - run: mix deps.get
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29.2.1"
+          version-type: strict
+      - run: mix deps.get
+      - run: mix hex.publish --yes
