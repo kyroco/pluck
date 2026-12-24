@@ -44,15 +44,20 @@ defmodule Pluck.Credo.LabelTest do
       test "labeled #{n}", do: :ok
     end
 
-    property "of another kind", do: :ok
+    property "bare", do: :ok
+
+    checks &Shop.Cart.total/1
+    feature "labeled", do: :ok
+    test "bare, after a label that is not its own", do: :ok
+
     defp test(n), do: n
   end
   '''
 
   test "a test with neither a label nor a reason is named by its line" do
-    assert lines(@source) == [8, 17, 23]
-    assert lines(@source, tests: [:test, :property]) == [8, 17, 23, 29]
-    assert lines(@source, labels: [:unlabeled, :checks, :describe]) == [8, 23]
+    assert lines(@source) == [8, 17, 23, 29, 33]
+    assert lines(@source, tests: [:test, :feature]) == [8, 17, 23, 33]
+    assert lines(@source, labels: [:unlabeled, :checks, :describe]) == [8, 23, 33]
     assert lines(@source, [], "test/support/cases.exs") == []
   end
 
@@ -67,6 +72,6 @@ defmodule Pluck.Credo.LabelTest do
     Shop.OtherTest test bare
     """)
 
-    assert lines(@source, old_tests: old) == [8]
+    assert lines(@source, old_tests: old) == [8, 29, 33]
   end
 end
