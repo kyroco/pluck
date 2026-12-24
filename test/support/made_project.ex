@@ -1,4 +1,5 @@
 defmodule Pluck.MadeProject do
+  @moduledoc false
   # Each test writes tests into a throwaway umbrella of two apps, `bank` and `shop`, and runs mix
   # there from the top, as a project that uses Pluck does.
   use ExUnit.CaseTemplate

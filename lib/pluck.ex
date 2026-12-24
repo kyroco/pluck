@@ -34,6 +34,7 @@ defmodule Pluck do
   Each argument is a plain value, a tuple of them, or `_` for any value.
   """
   defmacro checks({{:., _, [module, function]}, _, args}) when is_atom(function) do
+    above_a_test!(:checks, __CALLER__)
     args = Enum.map(args, &value(&1, __CALLER__))
 
     quote do:
@@ -43,6 +44,7 @@ defmodule Pluck do
   end
 
   defmacro checks(function) do
+    above_a_test!(:checks, __CALLER__)
     quote do: @tag(Pluck.__label__(unquote(function)))
   end
 
@@ -53,7 +55,22 @@ defmodule Pluck do
 
   It is for a test that checks no function, or one whose call Pluck can't see.
   """
-  defmacro unlabeled(reason), do: quote(do: @tag(Pluck.__unlabeled__(unquote(reason))))
+  defmacro unlabeled(reason) do
+    above_a_test!(:unlabeled, __CALLER__)
+    quote do: @tag(Pluck.__unlabeled__(unquote(reason)))
+  end
+
+  # A test file may have a helper with the name of a label.
+  defp above_a_test!(_name, %{function: nil}), do: :ok
+
+  defp above_a_test!(name, env) do
+    raise CompileError,
+      file: env.file,
+      line: env.line,
+      description:
+        "#{name} goes above a test, and this one is inside a function or a test. If you meant " <>
+          "a helper of your own called #{name}, give it another name"
+  end
 
   @doc false
   def __unlabeled__(reason) do

@@ -1,7 +1,7 @@
 defmodule Pluck.MixProject do
   use Mix.Project
 
-  @version "0.3.0"
+  @version "0.4.0"
 
   def project do
     [
@@ -35,13 +35,18 @@ defmodule Pluck.MixProject do
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_env), do: ["lib"]
 
-  defp deps, do: [{:ex_doc, "~> 0.34", only: :dev, runtime: false}]
+  defp deps do
+    [
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      {:credo, "~> 1.7", only: :test, runtime: false}
+    ]
+  end
 
   defp package do
     [
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => "https://github.com/kyroco/pluck"},
-      files: ~w(lib mix.exs README.md LICENSE CHANGELOG.md .formatter.exs)
+      files: ~w(lib credo mix.exs README.md LICENSE CHANGELOG.md .formatter.exs)
     ]
   end
 

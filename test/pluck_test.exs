@@ -169,6 +169,113 @@ defmodule PluckTest do
     assert length(String.split(out, "It did run meanwhile")) == 2
   end
 
+  test "work that the test's own server hands to a process of the app counts", %{
+    project: project
+  } do
+    for {name, work} <- [
+          seldom: "Bank.add(1, 1)",
+          often: busy() <> "Bank.add(1, 1)"
+        ],
+        {from, use_pluck} <- [
+          test: "use Pluck\nsetup do: {:ok, server: start_supervised!({Agent, fn -> 0 end})}",
+          earlier: "setup do: {:ok, server: start_supervised!({Agent, fn -> 0 end})}\nuse Pluck"
+        ] do
+      test_file(
+        project,
+        "bank",
+        "hands_on_#{name}_#{from}",
+        """
+        defp by(server, work), do: Agent.get(server, fn _ -> Bank.in_background(work) end)
+
+        checks &Bank.add/2
+        test "asked #{name} #{from}", %{server: server}, do: by(server, fn -> #{work} end)
+
+        checks &Bank.add/2
+        test "not asked #{name} #{from}", %{server: server},
+          do: by(server, fn -> Bank.take(1, 1) end)
+        """,
+        use_pluck
+      )
+    end
+
+    {out, _status} = mix(project, ["test", "--max-cases", "1"])
+
+    assert failed(out) ==
+             Enum.sort(
+               for name <- [:seldom, :often],
+                   from <- [:test, :earlier],
+                   do: "not asked #{name} #{from}"
+             )
+
+    refute out =~ "It did run meanwhile"
+  end
+
+  test "work in a cleanup that the test asked for counts, labeled or mapped", %{project: project} do
+    for {name, work} <- [seldom: "", often: busy()] do
+      test_file(project, "bank", "cleanup_#{name}", """
+      checks &Bank.add/2
+      test "cleans up #{name}", do: on_exit(fn -> #{work}Bank.add(1, 1) end)
+
+      checks &Bank.add/2
+      test "leaves it #{name}", do: on_exit(fn -> Bank.take(1, 1) end)
+      """)
+    end
+
+    {out, _status} = mix(project, ["test", "--max-cases", "1"])
+    assert failed(out) == ["leaves it often", "leaves it seldom"]
+
+    {out, _status} =
+      mix(project, ["pluck.callers", "Bank.add/2", "apps/bank/test/cleanup_seldom_test.exs"])
+
+    assert out =~ ~r/Tests that call Bank\.add\/2: 1\n.* test cleans up seldom \(labeled\)\n/
+  end
+
+  test "work in the setup of a shared case counts when the case uses Pluck above it", %{
+    project: project
+  } do
+    cases =
+      for {name, use_pluck} <- [Above: "use Pluck", Without: ""] do
+        test_file(
+          project,
+          "bank",
+          "shared_#{name}",
+          """
+          checks &Bank.add/2
+          test "in the setup, #{name}", %{sum: sum}, do: assert(sum == 2)
+          """,
+          "use Bank.Case#{name}\nuse Pluck"
+        )
+
+        """
+        defmodule Bank.Case#{name} do
+          use ExUnit.CaseTemplate
+          #{use_pluck}
+          setup do: {:ok, sum: Bank.add(1, 1)}
+        end
+        """
+      end
+
+    helper = Path.join(project, "apps/bank/test/test_helper.exs")
+    File.write!(helper, [cases, "ExUnit.start()"])
+
+    {out, _status} = mix(project, ["test"])
+    assert failed(out) == ["in the setup, Without"]
+  end
+
+  test "a helper with the name of a label is told apart from it", %{project: project} do
+    for name <- ["checks", "unlabeled"] do
+      test_file(project, "bank", "helper", """
+      test "uses a helper", do: assert #{name}(fn -> 1 end) == 1
+      defp #{name}(work), do: work.()
+      """)
+
+      {out, status} = mix(project, ["test"])
+      assert status != 0
+      assert out =~ "#{name} goes above a test, and this one is inside a function or a test"
+      assert out =~ "give it another name"
+    end
+  end
+
   test "using Pluck twice, as with a shared case that uses it too, changes nothing",
        %{project: project} do
     test_file(

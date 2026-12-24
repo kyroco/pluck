@@ -29,19 +29,19 @@ defmodule Pluck.Names do
   # Each list of names the process wrote down under `name`, nearest first within a list.
   def written(names, pid, name), do: get_in(names, [pid, name]) || []
 
-  # Who the process works for now, and whether it ever worked for `test`.
+  # Who the process works for now, and everyone it ever worked for.
   def now(names, pid), do: Enum.flat_map(@names, &(names |> written(pid, &1) |> List.first([])))
 
-  def ever?(names, pid, test),
-    do: Enum.any?(@names, &(test in Enum.concat(written(names, pid, &1))))
+  def ever(names, pid), do: Enum.flat_map(@names, &(names |> written(pid, &1) |> Enum.concat()))
 
-  # Without the processes that have ended and worked for none of `tests`, nor for a process that is
-  # still there and may turn out to be a test.
-  def forget(names, tests) do
-    Map.filter(names, fn {pid, known} ->
+  # Without the processes that have ended and worked for none of `known`, the tests and what they
+  # started, nor for a process that did or that is still there and may turn out to be a test.
+  def forget(names, known) do
+    Map.filter(names, fn {pid, _} ->
       Process.alive?(pid) or
-        Enum.any?(for({_, lists} <- known, who <- lists, one <- who, do: one), fn one ->
-          is_map_key(tests, one) or (is_pid(one) and node(one) == node() and Process.alive?(one))
+        Enum.any?(ever(names, pid), fn one ->
+          is_map_key(known, one) or (is_pid(one) and node(one) == node() and Process.alive?(one)) or
+            Enum.any?(ever(names, one), &is_map_key(known, &1))
         end)
     end)
   end
