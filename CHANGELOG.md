@@ -2,6 +2,19 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
+## 0.3.0 "Charango"
+
+- New: `unlabeled "reason"` says why a test names no function. `mix pluck.check` accepts it in place of a label. Add `unlabeled: 1` to `locals_without_parens` in your `.formatter.exs`.
+- New: `mix pluck.tests` with no function shows the functions with the most tests, which is where repeats hide, and lists the tests with no label.
+- New: it also lists the labels on a function that only calls another one, which may be the one to name.
+- When a label fails and the function did run, but in a process that works for no test, the failure says so.
+- A second `use Pluck` in the same test module, or in a case it shares, no longer makes good tests fail.
+- `mix pluck.itall` and `mix pluck.callers` no longer run out of memory when tests call a function millions of times. The Erlang VM now counts the calls, where each one used to send a message. A small example went from 805 MB to 71.
+- A label on a function like that no longer fills the memory either. The same example went from 1.1 GB to 115 MB, and from 1.5 seconds to 0.2.
+- `mix pluck.itall` says which modules a test loaded again. It used to miss every later call to them, and say nothing.
+- A label no longer fails a good test that calls the function only after loading its module again.
+- The README says how to choose the function to name, how labels work on default arguments and on tests written in a loop, what to label when a server does the work, and that every app in an umbrella needs the formatter setting.
+
 ## 0.2.0 "Banjo"
 
 - A label can name one job of a function that does many, such as `checks CartLive.handle_event("add", _, _)` or `checks CartLive.handle_info({:paid, _}, _)`. Every command takes the same form.

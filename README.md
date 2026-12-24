@@ -13,10 +13,14 @@ With Pluck, a test names the function it checks, and fails if it never calls tha
 - [Installation](#installation)
 - [Using Pluck with AI agents](#using-pluck-with-ai-agents)
 - [Label a test](#label-a-test)
+  - [Choose the function to name](#choose-the-function-to-name)
   - [Private functions](#private-functions)
   - [Functions with default arguments](#functions-with-default-arguments)
   - [Functions that do many jobs](#functions-that-do-many-jobs)
+  - [Tests written in a loop](#tests-written-in-a-loop)
+  - [Tests with no function to name](#tests-with-no-function-to-name)
 - [List or run the tests for a function](#list-or-run-the-tests-for-a-function)
+- [See where repeats hide](#see-where-repeats-hide)
 - [Find the tests that call a function](#find-the-tests-that-call-a-function)
 - [Map every function to its tests](#map-every-function-to-its-tests)
 - [Keep the tests for a function in one file](#keep-the-tests-for-a-function-in-one-file)
@@ -42,11 +46,13 @@ end
 | To do this | Use |
 | -- | -- |
 | Name the function a test checks | `checks &Shop.Cart.total/1` |
+| Say why a test names none | `unlabeled "reads the config files"` |
 | List the tests that check a function | `mix pluck.tests "Shop.Cart.total/1"` |
 | Run the tests that check a function | `mix test --only "Shop.Cart.total/1"` |
+| See which functions have the most tests | `mix pluck.tests` |
 | List every test that calls a function, labeled or not | `mix pluck.callers "Shop.Cart.total/1"` |
 | Map every function in the project to the tests that call it | `mix pluck.itall` |
-| Refuse new tests with no label, or in a second file | `mix pluck.check` |
+| Refuse new tests with no label or reason, or in a second file | `mix pluck.check` |
 
 Pluck is a test dependency only, so it never ships in a release. It is below version 1.0, and its interface may still change.
 
@@ -94,7 +100,7 @@ Add it to `mix.exs`. In an umbrella, add it to each app that has labeled tests.
 ```elixir
 def deps do
   [
-    {:pluck, "~> 0.2.0", only: :test}
+    {:pluck, "~> 0.3.0", only: :test}
   ]
 end
 ```
@@ -116,11 +122,13 @@ end
 
 In an umbrella, every app has to get Pluck from the same place. If one app takes it from Hex and another uses a copy inside the umbrella, Mix stops with `Dependencies have diverged`.
 
-To keep `mix format` from adding parentheses to `checks`, add this to `.formatter.exs`:
+To keep `mix format` from adding parentheses to `checks` and `unlabeled`, add this to `.formatter.exs`:
 
 ```elixir
-locals_without_parens: [checks: 1]
+locals_without_parens: [checks: 1, unlabeled: 1]
 ```
+
+In an umbrella, every app that uses Pluck needs this in a `.formatter.exs` of its own. An app without one gets `checks(&Cart.total/1)` instead, which works the same but looks different from the rest.
 
 ## Using Pluck with AI agents
 
@@ -134,6 +142,9 @@ Before you write a test for a function:
    and label the ones that are there to check the function.
 3. Write a new test only for behavior that none of them covers. Label it, and put it in the same
    file as the others.
+4. In a label, name the function that makes the decision, even a private one, and not one that
+   only passes its input along. The test should fail if the function you name is wrong.
+5. If there is no function to name, write `unlabeled "why"` above the test instead.
 ```
 
 Run `mix pluck.check` in CI to refuse new tests that ignore those instructions. It covers the tests you select by tag, as described in [Keep the tests for a function in one file](#keep-the-tests-for-a-function-in-one-file).
@@ -154,8 +165,6 @@ It also fails when the function doesn't exist, so renaming a function exposes ev
 
 A call counts when it comes from the test, from its `setup`, or from a process working for the test, such as a task, a LiveView page or a process started with `start_supervised`. A call from another test running at the same time doesn't count.
 
-Name the function that makes the decision being tested, not the page or endpoint that leads to it.
-
 A label can use an alias, which also keeps Credo's strict mode from asking for one. The next two examples test this module:
 
 ```elixir
@@ -166,6 +175,18 @@ defmodule Shop.Shipping do
   defp rate(_country), do: 5
 end
 ```
+
+### Choose the function to name
+
+Name the function that makes the decision the test is about, not the page or endpoint that leads to it, and not one that only passes its input along. Ask whether the test would fail if that function were wrong.
+
+Pluck can't answer that for you, because all of those functions run. It does notice the plainest case, a function that does nothing except call another one:
+
+```elixir
+def owed(prices), do: Shop.Cart.total(prices)
+```
+
+[`mix pluck.tests`](#see-where-repeats-hide) lists the labels on such functions. It is a hint, not an error: the label is right when the test is there to check that `owed/1` calls the right function.
 
 ### Private functions
 
@@ -206,7 +227,7 @@ Tests that call Shop.Shipping.rate/1: 2
 
 ### Functions with default arguments
 
-Elixir compiles `cost(weight, opts \\ [])` into two functions, `cost/1` and `cost/2`. Name the one your test calls. This test passes the options, so it calls `cost/2`, and its label is wrong:
+Elixir compiles `cost(weight, opts \\ [])` into two functions, and `cost/1` only calls `cost/2`. Name `cost/2`, the one with every argument, since it runs however your test calls it. That is also the one `mix pluck.itall` lists. A label with `cost/1` is wrong for a test that passes the options:
 
 ```elixir
 checks &Shipping.cost/1
@@ -262,6 +283,47 @@ mix pluck.tests "ShopWeb.CartLive.handle_event/3"
 
 `mix test --only` takes a label with a string in it, written exactly as `mix pluck.tests` prints it. It can't take one with an atom, because Mix splits what you give it at the first colon. Use the function's plain name there.
 
+### Tests written in a loop
+
+A test inside a `for` becomes one test for each item, and every one of them has to call the function on the label:
+
+```elixir
+for {country, price} <- [{"US", 2}, {"FR", 5}, {"the shop", 0}] do
+  checks &Shipping.rate/1
+
+  test "sending to #{country} costs #{price}" do
+    assert price_to(unquote(country)) == unquote(price)
+  end
+end
+
+defp price_to("the shop"), do: 0
+defp price_to(country), do: Shipping.cost(1, country: country)
+```
+
+The label is right for two of these tests and wrong for the third:
+
+```text
+1) test sending to the shop costs 0 (Shop.LoopTest)
+   test/shop/loop_test.exs:10
+   This test is labeled as checking Shop.Shipping.rate/1, and never called it.
+```
+
+Write an item like that as a test of its own.
+
+### Tests with no function to name
+
+Some tests check a file, a setting or a database rule, and some start another program that Pluck can't see into. Say why, so that nobody has to look again:
+
+```elixir
+unlabeled "reads the config files, and calls no function"
+
+test "no config file holds a password" do
+  for file <- Path.wildcard("config/*.exs"), do: refute(File.read!(file) =~ "password")
+end
+```
+
+`mix pluck.check` accepts a reason in place of a label. A test that has both fails.
+
 ## List or run the tests for a function
 
 `mix pluck.tests` lists the tests labeled for a function, or for a whole module, without running them:
@@ -293,6 +355,35 @@ No test in this run is labeled as checking Shop.Checkout.receipt/1. That means n
 
     mix pluck.callers "Shop.Checkout.receipt/1"
 ```
+
+## See where repeats hide
+
+With no function, `mix pluck.tests` shows where your tests are. It doesn't run them:
+
+```sh
+mix pluck.tests
+```
+
+```text
+Tests: 11. They name 6 functions. 1 says why it names none, and 2 have neither.
+
+Functions with the most tests, where repeats hide
+  Shop.Cart.total/1: 3 tests in 2 files
+  Shop.Checkout.owed/1: 1 test in 1 file
+  Shop.Shipping.cost/2: 1 test in 1 file
+  Shop.Shipping.rate/1: 1 test in 1 file
+  ShopWeb.CartLive.handle_event("add", _, _): 1 test in 1 file
+  ShopWeb.CartLive.handle_info({:paid, _}, _): 1 test in 1 file
+
+Labels on a function that only calls another, which may be the one to name
+  test/shop/checkout_test.exs:13 test you owe the whole cart: Shop.Checkout.owed/1 only calls Shop.Cart.total/1
+
+All of them, and the tests with no label: _build/test/pluck_tests.txt
+```
+
+`Shop.Cart.total/1` has three tests in two files, and two of them check that an empty cart costs nothing. Many tests for one function can also be right, so read them before you remove one.
+
+The screen shows the first 10 of each list. The file has them all, and also lists the tests with a reason and the tests with neither. To look at a part of the project, give it a folder of tests, as in `mix pluck.tests test/shop`.
 
 ## Find the tests that call a function
 
@@ -360,7 +451,9 @@ grep "Shop.Cart.total/1" _build/test/pluck_itall.txt
   Shop.Cart.total/1  test/shop/invoice_test.exs:3 test the invoice shows the amount
 ```
 
-Arguments go to `mix test`, so `mix pluck.itall test/shop` maps only what those tests call. In an umbrella, name one app's test folder to map that app. A function that no test calls in that run may still be called by another app's tests. A run from the top maps every app and counts those calls too. Tests that are left out of a run, such as excluded ones, are never counted. Functions that a macro wrote, such as a controller's `init/1`, are left out.
+Arguments go to `mix test`, so `mix pluck.itall test/shop` maps only what those tests call. In an umbrella, name one app's test folder to map that app. A function that no test calls in that run may still be called by another app's tests. A run from the top maps every app and counts those calls too. Tests that are left out of a run, such as excluded ones, are never counted. Functions that a macro wrote, such as a controller's `init/1` or the ones Phoenix makes from template files, are left out. You can still name one in a label.
+
+Some tests load a module again, for example to replace it for a while. The VM forgets its counts for that module, so the map names it, and marks its functions as "maybe called" instead of uncalled. For a full picture, leave those tests out and map the rest.
 
 ## Keep the tests for a function in one file
 
@@ -371,7 +464,7 @@ Duplicate tests are easier to spot when every test for a function is in the same
 config :pluck, one_file_per_function: [topic: :money]
 ```
 
-The list accepts tags with a value, as above, or without one, as in `[:contract]`. A test is covered when it has any of them. Every covered test must name a function, and within each app the covered tests that name the same function must be in one file.
+The list accepts tags with a value, as above, or without one, as in `[:contract]`. A test is covered when it has any of them. Every covered test must name a function or [say why it names none](#tests-with-no-function-to-name), and within each app the covered tests that name the same function must be in one file.
 
 Existing tests are exempt. Record them once, when you turn the check on, and commit the file it writes:
 
@@ -413,12 +506,13 @@ A label proves that a test calls the function. It doesn't prove that the test ch
 
 Pluck doesn't see:
 
-- A call made directly to a database function, or to anything else outside the Erlang VM.
-- A call from a server that was running before the test, unless the server says who it is working for. `Task` and LiveView do.
+- Anything outside the Erlang VM, such as a database function or another program that the test starts. A test of the database itself, such as a constraint, a trigger or a migration, often has no function to name.
+- A call from a server that was running before the test, unless the server says who it is working for. `Task` and LiveView do. For a cache that starts with your app, label the public function that the test calls, and not the private one that runs inside the server. When a label fails and the function did run in such a server, the failure says so.
 - A call made in `setup_all`, or in a `setup` that comes before `use Pluck`.
 - A call that the compiler inlined.
+- Which test a call was for, when a server works for several tests in turn and says so each time. `mix pluck.itall` and `mix pluck.callers` list the function under each of those tests. A label can only be fooled by that when the tests run at the same time and call the function very often.
 
-Labels are cheap, so you can label every test: 2,000 tiny tests take 0.1 seconds with labels, and about the same without. The VM follows a labeled function until the end of the run, which adds about 0.2 microseconds to each call. You would only notice that in a test that calls the function millions of times.
+Labels are cheap, so you can label every test: 2,000 tiny tests take 0.2 seconds with labels, and about the same without. The VM follows a labeled function until the end of the run, which adds about 0.2 microseconds to each call. When tests call one faster than Pluck can note each call, the VM counts the calls instead. That keeps a function called millions of times cheap, though a burst from many tests at once can still take up to about 1 GB of memory for a moment.
 
 `mix pluck.tests` finds a label by the function's name in the text of a test file. If a macro of yours writes some labels for a function, and others are written out, it lists only the ones written out.
 

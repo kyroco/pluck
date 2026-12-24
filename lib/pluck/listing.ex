@@ -1,8 +1,8 @@
 defmodule Pluck.Listing do
   @moduledoc false
   # An ExUnit formatter that collects tests of a dry run, including the tests that the project
-  # leaves out: those with one of the project's chosen tags, or those labeled for one function or
-  # module.
+  # leaves out: all of them, those with one of the project's chosen tags, or those labeled for one
+  # function or module.
   use GenServer
 
   @impl true
@@ -12,11 +12,21 @@ defmodule Pluck.Listing do
 
     case Pluck.Run.given() do
       :chosen ->
-        {:ok, {app, fn test -> Enum.any?(chosen(), &tagged?(test.tags, &1)) end}}
+        {:ok, {app, fn test -> Enum.any?(chosen(), &tagged?(test.tags, &1)) end, nil}}
+
+      {:every, apps} ->
+        ours =
+          for app <- apps,
+              Application.load(app) in [:ok, {:error, {:already_loaded, app}}],
+              module <- Application.spec(app, :modules),
+              into: MapSet.new(),
+              do: module
+
+        {:ok, {app, fn _test -> true end, ours}}
 
       {:label, asked} ->
         if Pluck.Functions.exists?(asked), do: Pluck.Run.add([:function_exists])
-        {:ok, {app, &labeled?(&1, asked)}}
+        {:ok, {app, &labeled?(&1, asked), nil}}
     end
   end
 
@@ -31,12 +41,22 @@ defmodule Pluck.Listing do
 
   def handle_cast(_event, state), do: {:noreply, state}
 
-  defp add(tests, {app, wanted?} = state) do
-    Pluck.Run.add(
-      for test <- tests, wanted?.(test), do: test |> Pluck.Run.describe() |> Map.put(:app, app)
-    )
-
+  defp add(tests, {app, wanted?, ours} = state) do
+    Pluck.Run.add(for test <- tests, wanted?.(test), do: describe(test, app, ours))
     {:noreply, state}
+  end
+
+  defp describe(test, app, ours) do
+    test = test |> Pluck.Run.describe() |> Map.put(:app, app)
+
+    passes =
+      for label <- test.functions,
+          ours != nil,
+          {module, _, _} = to <- [Pluck.Functions.passes_to(label)],
+          module in ours,
+          do: {Pluck.mfa(label), to}
+
+    Map.put(test, :passes, passes)
   end
 
   defp labeled?(test, {_, _, args} = label) when is_list(args),

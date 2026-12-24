@@ -18,6 +18,10 @@ defmodule Mix.Tasks.Pluck.CheckTest do
     @tag topic: :money
     test "names nothing", do: :ok
     test "has no tag", do: :ok
+
+    @tag topic: :money
+    unlabeled "reads a settings file"
+    test "says why", do: :ok
     """)
 
     # An app that runs first and does without Pluck.
@@ -49,6 +53,7 @@ defmodule Mix.Tasks.Pluck.CheckTest do
       assert out =~ ~r/again_test\.exs:\d+ test second\n.*Bank\.add\/2.*home_test\.exs/
       assert out =~ ~r/again_test\.exs:\d+ test third\n.*Bank\.add\/2.*home_test\.exs/
       refute out =~ "has no tag"
+      refute out =~ "says why"
       refute out =~ "test first"
       refute out =~ "another app"
     end

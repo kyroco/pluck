@@ -52,7 +52,7 @@ defmodule Mix.Tasks.Pluck.ItallTest do
         ],
         do: assert(out =~ ~r/apps\/bank\/lib\/bank\.ex:\d+ #{Regex.escape(uncalled)}$/m)
 
-    assert out =~ "Functions that no test in this run calls: 5"
+    assert out =~ "Functions that no test in this run calls: 6"
     assert out =~ ~r/same functions: 4, in 2 groups/
 
     # One app's tests: its own functions only, named by the ones that fewest tests call.
@@ -60,7 +60,7 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     {out, status} = mix(project, ["pluck.itall", "apps/shop/test"])
 
     assert status == 0, out
-    assert out =~ "Pluck mapped 3 functions and 3 tests."
+    assert out =~ "Pluck mapped 4 functions and 3 tests."
     assert out =~ "2 tests run Shop.less/2, Shop.paid/2, Shop.total/1\n"
     refute out =~ "Bank."
   end

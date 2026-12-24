@@ -12,19 +12,15 @@ defmodule Pluck.Callers do
     asked = Pluck.Run.given()
 
     # An app that does not have the function cannot call it, so its tests run untouched.
-    traced =
-      for {{module, _, _} = mfa, match} <- traced(asked),
-          Code.ensure_loaded?(module),
-          :trace.function(session, mfa, match, [:local]) > 0,
-          do: mfa
-
-    if traced != [] do
-      # ExUnit labels each test's process with the test's module and name.
-      :trace.function(session, {Process, :set_label, 1}, [{[:"$1"], [], [{:message, :"$1"}]}], [])
-      Pluck.Names.trace(session)
-      :trace.process(session, :all, true, [:call, :arity, :procs])
-      Pluck.Run.add([:function_exists])
-    end
+    names =
+      if trace(session, asked) do
+        # ExUnit labels each test's process with the test's module and name.
+        label = [{[:"$1"], [], [{:message, :"$1"}]}]
+        :trace.function(session, {Process, :set_label, 1}, label, [])
+        :trace.process(session, :all, true, [:call, :arity, :procs])
+        Pluck.Run.add([:function_exists])
+        Pluck.Names.trace(session)
+      end
 
     {:ok,
      %{
@@ -32,20 +28,36 @@ defmodule Pluck.Callers do
        asked: asked,
        labels: %{},
        parents: %{},
-       names: %{},
-       helped: %{},
-       calls: MapSet.new(),
+       names: names || %{},
+       fit: MapSet.new(),
        ran: %{}
      }}
   end
 
-  defp traced({:function, {_, _, args} = label}) when is_list(args),
-    do: [{Pluck.mfa(label), [{args, [], []}]}]
+  # Only a call with the values asked for sends a message. All others are counted.
+  defp trace(session, {:function, {module, _, args} = label}) when is_list(args) do
+    Code.ensure_loaded?(module) and
+      :trace.function(session, Pluck.mfa(label), [{args, [], []}], [:local]) > 0 and
+      follow(session, [module])
+  end
 
-  defp traced({:function, mfa}), do: [{mfa, true}]
+  defp trace(session, {:function, {module, _, _} = mfa}),
+    do:
+      Code.ensure_loaded?(module) and Pluck.Counts.trace(session, mfa) > 0 and
+        follow(session, [module])
 
-  defp traced({:apps, apps}),
-    do: for(app <- apps, module <- modules(app), do: {{module, :_, :_}, true})
+  defp trace(session, {:apps, apps}) do
+    modules = for app <- apps, module <- modules(app), Code.ensure_loaded?(module), do: module
+    for module <- modules, do: Pluck.Counts.trace(session, {module, :_, :_})
+    modules != [] and follow(session, modules)
+  end
+
+  # A test can load a module again, and the calls to the new code count too.
+  defp follow(session, modules) do
+    for module <- modules, do: Pluck.Counts.mark(session, module)
+    Pluck.Counts.trace_new_code(session)
+    true
+  end
 
   defp modules(app) do
     Application.load(app)
@@ -58,18 +70,10 @@ defmodule Pluck.Callers do
   defp note({:trace, pid, :call, {Process, :set_label, 1}, {_module, _name} = label}, state),
     do: put_in(state.labels[pid], label)
 
-  defp note({:trace, pid, :call, {:erlang, :put, 2}, name}, state) do
-    names = Pluck.Names.note(state.names, pid, name)
-    %{state | names: names, helped: Map.delete(state.helped, pid)}
-  end
+  defp note({:trace, pid, :call, {:erlang, :put, 2}, name}, state),
+    do: %{state | names: Pluck.Names.note(state.names, pid, name)}
 
-  defp note({:trace, pid, :call, mfa}, state) do
-    helped = state.helped[pid] || Pluck.Names.helped(pid, state.names)
-
-    # Worked out once for each process, until it writes down another name.
-    state = if helped == [], do: state, else: put_in(state.helped[pid], helped)
-    %{state | calls: MapSet.put(state.calls, {mfa, pid, helped})}
-  end
+  defp note({:trace, pid, :call, _mfa}, state), do: %{state | fit: MapSet.put(state.fit, pid)}
 
   defp note({:trace, parent, :spawn, child, _mfa}, state),
     do: put_in(state.parents[child], parent)
@@ -86,54 +90,66 @@ defmodule Pluck.Callers do
 
   def handle_cast({:suite_finished, _times}, state) do
     state = drain(:trace.delivered(state.session, :all), state)
+    Pluck.Run.add(found(state.asked, state))
     :trace.session_destroy(state.session)
-
-    calls =
-      for {mfa, pid, helped} <- state.calls, uniq: true do
-        # A process that says who it works for is believed before the one that started it.
-        {Enum.find_value(helped ++ [pid], &test_of(&1, state)), mfa, pid}
-      end
-
-    Pluck.Run.add(found(state.asked, calls, state))
     {:noreply, state}
   end
 
   def handle_cast(_event, state), do: {:noreply, state}
 
-  defp found({:function, _}, calls, _state) do
-    for {test, _mfa, pid} <- calls,
-        do: if(test, do: {:test, Pluck.Run.describe(test)}, else: {:no_test, pid})
+  defp found({:function, {module, _, args} = asked}, state) do
+    pids =
+      if is_list(args), do: state.fit, else: Map.keys(Pluck.Counts.read(state.session, asked))
+
+    found =
+      for pid <- pids, test <- tests_of(pid, state), uniq: true do
+        if test, do: {:test, Pluck.Run.describe(state.ran[test])}, else: {:no_test, pid}
+      end
+
+    [lost([module], state) | found]
   end
 
-  defp found({:apps, _}, _calls, %{ran: ran}) when ran == %{}, do: []
+  defp found({:apps, _}, %{ran: ran}) when ran == %{}, do: []
 
-  defp found({:apps, _}, calls, state) do
-    written = fn module ->
-      for {mfa, _, _} <- Pluck.Functions.written(module), into: MapSet.new(), do: mfa
-    end
-
+  defp found({:apps, apps}, state) do
     written =
-      calls |> Enum.map(&elem(elem(&1, 1), 0)) |> Enum.uniq() |> Map.new(&{&1, written.(&1)})
+      for app <- apps,
+          module <- modules(app),
+          Code.ensure_loaded?(module),
+          {mfa, file, line} <- Pluck.Functions.written(module),
+          do: {app, mfa, file, line}
 
-    calls = for {test, {module, _, _} = mfa, _} <- calls, mfa in written[module], do: {test, mfa}
-    called = Enum.group_by(calls, &elem(&1, 0), &elem(&1, 1))
+    # One function at a time, since thousands of processes may have called each of thousands.
+    {called, _} =
+      for {_, mfa, _, _} <- written, reduce: {%{}, %{}} do
+        {called, known} ->
+          pids = state.session |> Pluck.Counts.read(mfa) |> Map.keys()
+
+          known =
+            Enum.reduce(pids, known, &Map.put_new_lazy(&2, &1, fn -> tests_of(&1, state) end))
+
+          tests = pids |> Enum.flat_map(&known[&1]) |> Enum.uniq()
+          add = fn test, called -> Map.update(called, test, [mfa], &[mfa | &1]) end
+          {Enum.reduce(tests, called, add), known}
+      end
 
     app = Mix.Project.config()[:app]
 
     ran =
-      for {_, test} <- state.ran,
-          do: {:ran, app, Pluck.Run.describe(test), Enum.uniq(called[test] || [])}
+      for {id, test} <- state.ran, do: {:ran, app, Pluck.Run.describe(test), called[id] || []}
 
     # What the app's author wrote, without what sits in its test folder.
     own =
-      for module <- modules(app),
-          Code.ensure_loaded?(module),
-          {mfa, file, line} <- Pluck.Functions.written(module),
+      for {^app, mfa, file, line} <- written,
           not String.starts_with?(Path.relative_to_cwd(file || ""), "test/"),
           do: {:written, app, mfa, file, line}
 
-    [{:in_no_test, Enum.uniq(called[nil] || [])} | ran ++ own]
+    modules = for {_, {module, _, _}, _, _} <- written, uniq: true, do: module
+    [lost(modules, state), {:in_no_test, called[nil] || []} | ran ++ own]
   end
+
+  defp lost(modules, state),
+    do: {:lost, Enum.filter(modules, &Pluck.Counts.loaded_again?(state.session, &1))}
 
   defp drain(delivered, state) do
     receive do
@@ -142,7 +158,24 @@ defmodule Pluck.Callers do
     end
   end
 
+  # A process that says who it works for is believed before the one that started it. One that said
+  # so more than once worked for each of them, and nobody can tell which call was for whom.
+  defp tests_of(pid, state) do
+    named = fn name ->
+      for who <- Pluck.Names.written(state.names, pid, name),
+          test = Enum.find_value(who, &test_of(&1, state)),
+          uniq: true,
+          do: test
+    end
+
+    with [] <- named.(:"$callers"), [] <- named.(:"$ancestors"), do: [test_of(pid, state)]
+  end
+
   defp test_of(pid, state) do
-    state.ran[state.labels[pid]] || (state.parents[pid] && test_of(state.parents[pid], state))
+    label = state.labels[pid]
+
+    if is_map_key(state.ran, label),
+      do: label,
+      else: state.parents[pid] && test_of(state.parents[pid], state)
   end
 end

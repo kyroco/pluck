@@ -28,6 +28,7 @@ defmodule Mix.Tasks.Pluck.Callers do
 
     report(mfa, for({:test, test} <- found, do: test))
     report_no_test(Enum.count(found, &match?({:no_test, _}, &1)))
+    Pluck.Run.report_lost(found)
     if status != 0, do: exit({:shutdown, status})
   end
 

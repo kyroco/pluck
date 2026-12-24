@@ -57,9 +57,25 @@ defmodule Pluck.Run do
       module: test.module,
       name: test.name,
       labels: labels,
+      reason: Pluck.reason(test.tags),
       functions: labels |> Enum.map(&Pluck.Functions.full/1) |> Enum.uniq()
     }
   end
+
+  def lost(found), do: for({:lost, modules} <- found, module <- modules, uniq: true, do: module)
+
+  # Loading a module again ends the VM's counts for it.
+  def report_lost(found) do
+    if modules = found |> lost() |> Enum.map(&inspect/1) |> Enum.sort() |> presence() do
+      Mix.shell().info(
+        "\nA test loaded these modules again, and what called them before that is lost, so they may " <>
+          "have more tests than you see here: #{Enum.join(modules, ", ")}"
+      )
+    end
+  end
+
+  defp presence([]), do: nil
+  defp presence(list), do: list
 
   def where(test), do: "#{Path.relative_to_cwd(test.file)}:#{test.line} #{test.name}"
 

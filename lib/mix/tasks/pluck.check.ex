@@ -1,8 +1,8 @@
 defmodule Mix.Tasks.Pluck.Check do
   @shortdoc "Checks that tests name a function, and that each function's tests share a file"
   @moduledoc """
-  Checks the tests that carry a tag you choose. Each must name the function it checks, and in each
-  app the tests that name the same function must sit in one file.
+  Checks the tests that carry a tag you choose. Each must name the function it checks, or say why it
+  names none, and in each app the tests that name the same function must sit in one file.
 
       config :pluck, one_file_per_function: [topic: :money]
 
@@ -50,8 +50,8 @@ defmodule Mix.Tasks.Pluck.Check do
   defp check(_args), do: Mix.raise("usage: mix pluck.check [--write-old-tests]")
 
   defp no_label(covered, new?) do
-    for test <- covered, test.labels == [], new?.(test) do
-      "#{Pluck.Run.where(test)}\n    names no function. Put `checks &Module.function/arity` on the line above it."
+    for test <- covered, test.labels == [], test.reason == nil, new?.(test) do
+      "#{Pluck.Run.where(test)}\n    names no function. Put `checks &Module.function/arity` on the line above it, or `unlabeled \"why\"` if there is none to name."
     end
   end
 

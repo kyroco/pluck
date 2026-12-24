@@ -14,7 +14,7 @@ defmodule Pluck.Functions do
             by_hand?(name),
             do: {{module, name, arity}, nil, nil}
 
-      {file, definitions} ->
+      {file, definitions, _passes} ->
         for {{name, arity}, nil, line} <- definitions,
             by_hand?(name),
             do: {{module, name, arity}, file, line}
@@ -27,7 +27,7 @@ defmodule Pluck.Functions do
   def full({_module, _name, args} = label) when is_list(args), do: label
 
   def full({module, name, arity} = mfa) do
-    with {_file, definitions} <- definitions(module),
+    with {_file, definitions, _passes} <- definitions(module),
          {_, :elixir_def, line} <- List.keyfind(definitions, {name, arity}, 0),
          [full | _] <-
            for(
@@ -40,6 +40,13 @@ defmodule Pluck.Functions do
     else
       _ -> mfa
     end
+  end
+
+  # The function that this one only calls, such as validate/1 for `def cast(value), do: validate(value)`.
+  # It has one clause with plain arguments, and nothing in it but that call.
+  def passes_to(label) do
+    {module, name, arity} = label |> Pluck.mfa() |> full()
+    with {_file, _definitions, passes} <- definitions(module), do: passes[{name, arity}]
   end
 
   def exists?({module, name, arity}) when is_integer(arity),
@@ -68,10 +75,46 @@ defmodule Pluck.Functions do
            :beam_lib.chunks(beam, [:debug_info]),
          {:ok, %{file: file, definitions: definitions}} <-
            backend.debug_info(:elixir_v1, module, data, []) do
-      {file,
-       for({fun, _, meta, _} <- Enum.sort(definitions), do: {fun, meta[:context], meta[:line]})}
+      names = for {fun, _, _, _} <- definitions, into: MapSet.new(), do: fun
+
+      passes =
+        for {{name, arity}, _, _, [{_, args, [], body}]} <- definitions,
+            Enum.all?(args, &variable?/1),
+            {_, _, _} = to <- [only_call(body, module, names)],
+            to != {module, name, arity},
+            into: %{},
+            do: {{name, arity}, to}
+
+      found =
+        for {fun, _, meta, _} <- Enum.sort(definitions), do: {fun, meta[:context], meta[:line]}
+
+      {file, found, passes}
     else
       _ -> nil
     end
   end
+
+  defp only_call({{:., _, [to, name]}, _, args}, _module, _names)
+       when is_atom(to) and is_atom(name),
+       do: if(Enum.all?(args, &plain?/1), do: {to, name, length(args)})
+
+  defp only_call({name, _, args}, module, names) when is_atom(name) and is_list(args) do
+    if MapSet.member?(names, {name, length(args)}) and Enum.all?(args, &plain?/1),
+      do: {module, name, length(args)}
+  end
+
+  defp only_call(_body, _module, _names), do: nil
+
+  defp variable?({name, _, context}), do: is_atom(name) and is_atom(context)
+  defp variable?(_), do: false
+
+  # A variable, a field, or a collection of those. A value written out is a decision, such as the
+  # address that a request goes to.
+  defp plain?({:{}, _, values}), do: Enum.all?(values, &plain?/1)
+  defp plain?({:%{}, _, pairs}), do: Enum.all?(pairs, &plain?/1)
+  defp plain?({{:., _, [from, field]}, _, []}) when is_atom(field), do: variable?(from)
+  defp plain?({one, two}), do: plain?(one) and plain?(two)
+  defp plain?({_, _, _} = other), do: variable?(other)
+  defp plain?(list) when is_list(list), do: Enum.all?(list, &plain?/1)
+  defp plain?(_value), do: false
 end
