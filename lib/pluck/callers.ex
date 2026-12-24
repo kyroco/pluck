@@ -17,6 +17,11 @@ defmodule Pluck.Callers do
         # ExUnit labels each test's process with the test's module and name.
         label = [{[:"$1"], [], [{:message, :"$1"}]}]
         :trace.function(session, {Process, :set_label, 1}, label, [])
+
+        # What a test left to `on_exit` runs in a process that ExUnit starts after it.
+        cleanup = [{[:"$1", :_], [], [{:message, :"$1"}]}]
+        Code.ensure_loaded!(ExUnit.OnExitHandler)
+        :trace.function(session, {ExUnit.OnExitHandler, :run, 2}, cleanup, [])
         :trace.process(session, :all, true, [:call, :arity, :procs])
         Pluck.Run.add([:function_exists])
         Pluck.Names.trace(session)
@@ -28,6 +33,7 @@ defmodule Pluck.Callers do
        asked: asked,
        labels: %{},
        parents: %{},
+       cleanups: %{},
        names: names || %{},
        fit: MapSet.new(),
        ran: %{}
@@ -75,8 +81,11 @@ defmodule Pluck.Callers do
 
   defp note({:trace, pid, :call, _mfa}, state), do: %{state | fit: MapSet.put(state.fit, pid)}
 
+  defp note({:trace, pid, :call, {ExUnit.OnExitHandler, :run, 2}, test}, state),
+    do: put_in(state.cleanups[pid], test)
+
   defp note({:trace, parent, :spawn, child, _mfa}, state),
-    do: put_in(state.parents[child], parent)
+    do: put_in(state.parents[child], state.cleanups[parent] || parent)
 
   defp note(_message, state), do: state
 

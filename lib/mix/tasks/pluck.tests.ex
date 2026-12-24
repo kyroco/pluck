@@ -27,14 +27,18 @@ defmodule Mix.Tasks.Pluck.Tests do
     if Enum.all?(args, &File.exists?/1), do: all(args), else: labeled(args)
   end
 
-  defp all(paths) do
+  defp every_test(paths) do
     apps = Map.keys(Mix.Project.apps_paths() || %{Mix.Project.config()[:app] => "."})
 
     tests =
       Pluck.Listing |> collect(["--dry-run" | paths], {:every, apps}) |> Enum.filter(&is_map/1)
 
-    tests = Enum.sort_by(tests, &{&1.file, &1.line, &1.name})
     if tests == [], do: Mix.raise("there are no tests here")
+    Enum.sort_by(tests, &{&1.file, &1.line, &1.name})
+  end
+
+  defp all(paths) do
+    tests = every_test(paths)
 
     functions =
       for(test <- tests, function <- test.functions, do: {function, test.file})

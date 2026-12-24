@@ -104,4 +104,30 @@ defmodule Mix.Tasks.Pluck.CheckTest do
     assert {_, 0} = mix(project, ["pluck.check", "--write-old-tests"])
     assert {_, 0} = mix(project, ["pluck.check"])
   end
+
+  test "every test needs a label when the project says so, and one file only with a chosen tag",
+       %{project: project} do
+    config = Path.join(project, "config/config.exs")
+    File.write!(config, File.read!(config) <> "\nconfig :pluck, label_every_test: true\n")
+    test_file(project, "bank", "old", ~s(test "old and bare", do: :ok))
+    assert {_, 0} = mix(project, ["pluck.check", "--write-old-tests"])
+
+    for name <- ["one", "two"] do
+      test_file(project, "bank", name, """
+      checks &Bank.add/2
+      test "in file #{name}", do: Bank.add(1, 1)
+
+      unlabeled "reads a file"
+      test "says why in #{name}", do: :ok
+      """)
+    end
+
+    {out, status} = mix(project, ["pluck.check"])
+    assert status == 0, out
+
+    test_file(project, "bank", "bare", ~s(test "new and bare", do: :ok))
+    {out, status} = mix(project, ["pluck.check"])
+    assert status != 0
+    assert out =~ ~r/Pluck refused 1:\n\n.*bare_test\.exs:\d+ test new and bare\n/
+  end
 end

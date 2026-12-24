@@ -2,6 +2,16 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
+## 0.4.0 "Dulcimer"
+
+- New: a rule for Credo, `Pluck.Credo.Label`, points out a test with neither a label nor a reason while it is written. Your editor, your agent's hooks or CI may run Credo already, and then nothing else is needed.
+- New: `config :pluck, label_every_test: true` makes `mix pluck.check` cover every test, whatever its tags.
+- The README says how to have new tests labeled with the tools you already run.
+- A label counts the work of a task that a server asked for, when the test started that server. The label failed with "never called it", while `mix pluck.itall` listed the test.
+- Calls made in a test's `on_exit` count, for labels and for the map.
+- A test file with a helper of its own named `checks` or `unlabeled` gets an error that says so.
+- The README says how to count the calls made in the `setup` of a shared case.
+
 ## 0.3.0 "Charango"
 
 - New: `unlabeled "reason"` says why a test names no function. `mix pluck.check` accepts it in place of a label. Add `unlabeled: 1` to `locals_without_parens` in your `.formatter.exs`.

@@ -12,7 +12,8 @@ defmodule Pluck.Listing do
 
     case Pluck.Run.given() do
       :chosen ->
-        {:ok, {app, fn test -> Enum.any?(chosen(), &tagged?(test.tags, &1)) end, nil}}
+        every? = label_every_test?()
+        {:ok, {app, &(every? or chosen?(&1)), nil}}
 
       {:every, apps} ->
         ours =
@@ -31,6 +32,9 @@ defmodule Pluck.Listing do
   end
 
   def chosen, do: List.wrap(Application.get_env(:pluck, :one_file_per_function, []))
+  def label_every_test?, do: Application.get_env(:pluck, :label_every_test, false)
+
+  defp chosen?(test), do: Enum.any?(chosen(), &tagged?(test.tags, &1))
 
   @impl true
   def handle_cast({:module_finished, module}, state), do: add(module.tests, state)
@@ -47,7 +51,7 @@ defmodule Pluck.Listing do
   end
 
   defp describe(test, app, ours) do
-    test = test |> Pluck.Run.describe() |> Map.put(:app, app)
+    test = test |> Pluck.Run.describe() |> Map.merge(%{app: app, chosen: chosen?(test)})
 
     passes =
       for label <- test.functions,

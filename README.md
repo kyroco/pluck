@@ -6,6 +6,8 @@ It exists because AI agents tend to add unnecessary tests and duplicate tests, a
 
 With Pluck, a test names the function it checks, and fails if it never calls that function. The name can be trusted, so an agent or a developer can look up the tests for a function before writing another one.
 
+There is also a [Pluck for Rust](https://github.com/kyroco/pluck-rust).
+
 ## Contents
 
 - [Quick look](#quick-look)
@@ -23,6 +25,9 @@ With Pluck, a test names the function it checks, and fails if it never calls tha
 - [See where repeats hide](#see-where-repeats-hide)
 - [Find the tests that call a function](#find-the-tests-that-call-a-function)
 - [Map every function to its tests](#map-every-function-to-its-tests)
+- [Refuse new tests with no label](#refuse-new-tests-with-no-label)
+  - [While a test is written](#while-a-test-is-written)
+  - [Before it is merged](#before-it-is-merged)
 - [Keep the tests for a function in one file](#keep-the-tests-for-a-function-in-one-file)
 - [Limits](#limits)
 - [Contributing](#contributing)
@@ -52,6 +57,7 @@ end
 | See which functions have the most tests | `mix pluck.tests` |
 | List every test that calls a function, labeled or not | `mix pluck.callers "Shop.Cart.total/1"` |
 | Map every function in the project to the tests that call it | `mix pluck.itall` |
+| Point out a new test with no label as it is written | [a rule for Credo](#while-a-test-is-written) |
 | Refuse new tests with no label or reason, or in a second file | `mix pluck.check` |
 
 Pluck is a test dependency only, so it never ships in a release. It is below version 1.0, and its interface may still change.
@@ -100,7 +106,7 @@ Add it to `mix.exs`. In an umbrella, add it to each app that has labeled tests.
 ```elixir
 def deps do
   [
-    {:pluck, "~> 0.3.0", only: :test}
+    {:pluck, "~> 0.4.0", only: :test}
   ]
 end
 ```
@@ -147,7 +153,7 @@ Before you write a test for a function:
 5. If there is no function to name, write `unlabeled "why"` above the test instead.
 ```
 
-Run `mix pluck.check` in CI to refuse new tests that ignore those instructions. It covers the tests you select by tag, as described in [Keep the tests for a function in one file](#keep-the-tests-for-a-function-in-one-file).
+Instructions are easy to skip, so let the tools you already run point out a test that ignores them. See [Refuse new tests with no label](#refuse-new-tests-with-no-label).
 
 ## Label a test
 
@@ -163,7 +169,7 @@ A test fails when it never calls a function it names:
 
 It also fails when the function doesn't exist, so renaming a function exposes every label that still uses the old name.
 
-A call counts when it comes from the test, from its `setup`, or from a process working for the test, such as a task, a LiveView page or a process started with `start_supervised`. A call from another test running at the same time doesn't count.
+A call counts when it comes from the test, from its `setup` or `on_exit`, or from a process working for the test, such as a task, a LiveView page or a process started with `start_supervised`. A call from another test running at the same time doesn't count.
 
 A label can use an alias, which also keeps Credo's strict mode from asking for one. The next two examples test this module:
 
@@ -187,6 +193,10 @@ def owed(prices), do: Shop.Cart.total(prices)
 ```
 
 [`mix pluck.tests`](#see-where-repeats-hide) lists the labels on such functions. It is a hint, not an error: the label is right when the test is there to check that `owed/1` calls the right function.
+
+Go by what the test's name promises. If that label then fails, look at the test before you change the label. A test called "the session lasts a month plus a day" may pass because of a value in a settings table, and never reach the function that adds the day.
+
+If you build your project in more than one variant, a label has to hold in each of them. In an umbrella, name only code that the test's own app may use.
 
 ### Private functions
 
@@ -455,6 +465,101 @@ Arguments go to `mix test`, so `mix pluck.itall test/shop` maps only what those 
 
 Some tests load a module again, for example to replace it for a while. The VM forgets its counts for that module, so the map names it, and marks its functions as "maybe called" instead of uncalled. For a full picture, leave those tests out and map the rest.
 
+## Refuse new tests with no label
+
+You don't need a new tool for this. Pluck comes with a rule for [Credo](https://github.com/rrrene/credo), so whatever runs Credo for you already, such as your editor, your agent's hooks or CI, also points out a test with no label. A command does the final check.
+
+| | Credo rule | `mix pluck.check` |
+| -- | -- | -- |
+| When | While the test is written | Before it is merged |
+| What it reads | The text of one file, in under a second | Every test, as ExUnit loads it |
+| What it misses | A test that a macro writes, and a file nobody ran Credo on | Nothing |
+
+### While a test is written
+
+Point your `.credo.exs` at the rule. It is a file in Pluck's folder, so this works even though Pluck is only a test dependency:
+
+```elixir
+%{
+  configs: [
+    %{
+      name: "default",
+      requires: ["deps/pluck/credo/label.ex"],
+      checks: %{extra: [{Pluck.Credo.Label, []}]}
+    }
+  ]
+}
+```
+
+In an umbrella, do this at the top, where the `deps` folder is. If you already have a `.credo.exs`, add the two lines to it.
+
+Now `mix credo` says what to do about a new test, and to look for an existing one first:
+
+```text
+[W] ↗ This test names no function. Run `mix pluck.tests "Module.function/arity"`
+      to see whether another test checks it already. If none does, put
+      `checks &Module.function/arity` above this one, or `unlabeled "why"` when
+      there is no function to name.
+      test/shop/checkout_test.exs:17:3 #(Shop.CheckoutTest)
+```
+
+If your AI agent runs Credo after each edit, you are done: it sees this while it is still working on the test. If it doesn't, most agents can run a command after an edit. In Claude Code, that is a [hook](https://code.claude.com/docs/en/hooks) in `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/credo.sh\"" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The script in `.claude/hooks/credo.sh` runs Credo on a test file that was edited. Exit code 2 is what shows Claude the answer. It needs `jq`:
+
+```sh
+file=$(jq -r .tool_input.file_path)
+cd "$CLAUDE_PROJECT_DIR" || exit 0
+
+case "$file" in
+  *_test.exs) mix credo --strict "$file" >&2 || exit 2 ;;
+esac
+```
+
+The rule knows `test`. If you also have property tests or browser tests, name what defines them:
+
+```elixir
+{Pluck.Credo.Label, tests: [:test, :property, :feature]}
+```
+
+### Before it is merged
+
+Turn the full check on for every test, and run it in CI beside `mix test`:
+
+```elixir
+# config/test.exs
+config :pluck, label_every_test: true
+```
+
+```sh
+mix pluck.check
+```
+
+It loads the tests and runs none of them.
+
+Existing tests are exempt once you record them. Do that when you turn the check on, and commit the file it writes. The Credo rule reads the same file, so it leaves those tests alone too:
+
+```sh
+mix pluck.check --write-old-tests
+```
+
+A tool can make sure that a label is there and that the function runs. It can't tell whether it is the best function to name, so have a reviewer read the labels.
+
 ## Keep the tests for a function in one file
 
 Duplicate tests are easier to spot when every test for a function is in the same file. `mix pluck.check` enforces that for the tests you select, using tags you already have:
@@ -466,7 +571,7 @@ config :pluck, one_file_per_function: [topic: :money]
 
 The list accepts tags with a value, as above, or without one, as in `[:contract]`. A test is covered when it has any of them. Every covered test must name a function or [say why it names none](#tests-with-no-function-to-name), and within each app the covered tests that name the same function must be in one file.
 
-Existing tests are exempt. Record them once, when you turn the check on, and commit the file it writes:
+Existing tests are exempt here too. Record them once, when you turn the check on, and commit the file it writes:
 
 ```sh
 mix pluck.check --write-old-tests
@@ -507,8 +612,8 @@ A label proves that a test calls the function. It doesn't prove that the test ch
 Pluck doesn't see:
 
 - Anything outside the Erlang VM, such as a database function or another program that the test starts. A test of the database itself, such as a constraint, a trigger or a migration, often has no function to name.
-- A call from a server that was running before the test, unless the server says who it is working for. `Task` and LiveView do. For a cache that starts with your app, label the public function that the test calls, and not the private one that runs inside the server. When a label fails and the function did run in such a server, the failure says so.
-- A call made in `setup_all`, or in a `setup` that comes before `use Pluck`.
+- A call from a server that was running before the test, unless the server says who it is working for. `Task` and LiveView do, also when a server that your test started asks for the task. For a cache that starts with your app, label the public function that the test calls, and not the private one that runs inside the server. When a label fails and the function did run in such a server, the failure says so.
+- A call made in `setup_all`, or in a `setup` that comes before `use Pluck`. When that `setup` is in a case your tests share, put `use Pluck` in the shared case too, above its `setup`. The test file still needs its own.
 - A call that the compiler inlined.
 - Which test a call was for, when a server works for several tests in turn and says so each time. `mix pluck.itall` and `mix pluck.callers` list the function under each of those tests. A label can only be fooled by that when the tests run at the same time and call the function very often.
 

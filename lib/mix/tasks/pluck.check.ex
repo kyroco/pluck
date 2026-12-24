@@ -8,6 +8,10 @@ defmodule Mix.Tasks.Pluck.Check do
 
       mix pluck.check
 
+  To have every test name a function or say why it names none, whatever its tags:
+
+      config :pluck, label_every_test: true
+
   It lists the tests with `mix test --dry-run` and runs none of them.
 
   The tests you already have are left alone. When you turn the check on, write them down once and
@@ -58,6 +62,7 @@ defmodule Mix.Tasks.Pluck.Check do
   defp second_file(covered, new?) do
     by_function =
       covered
+      |> Enum.filter(& &1.chosen)
       |> Enum.flat_map(fn test -> for mfa <- test.functions, do: {{test.app, mfa}, test} end)
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
@@ -71,9 +76,10 @@ defmodule Mix.Tasks.Pluck.Check do
   end
 
   defp covered do
-    if Pluck.Listing.chosen() == [] do
+    if Pluck.Listing.chosen() == [] and not Pluck.Listing.label_every_test?() do
       Mix.raise(
-        "say which tests to check, such as: config :pluck, one_file_per_function: [topic: :money]"
+        "say which tests to check, such as: config :pluck, label_every_test: true, or: " <>
+          "config :pluck, one_file_per_function: [topic: :money]"
       )
     end
 
