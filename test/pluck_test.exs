@@ -230,9 +230,7 @@ defmodule PluckTest do
     assert out =~ ~r/Tests that call Bank\.add\/2: 1\n.* test cleans up seldom \(labeled\)\n/
   end
 
-  test "work in the setup of a shared case counts when the case uses Pluck above it", %{
-    project: project
-  } do
+  test "work in the setup of a shared case counts, and so does its cleanup", %{project: project} do
     cases =
       for {name, use_pluck} <- [Above: "use Pluck", Without: ""] do
         test_file(
@@ -242,6 +240,12 @@ defmodule PluckTest do
           """
           checks &Bank.add/2
           test "in the setup, #{name}", %{sum: sum}, do: assert(sum == 2)
+
+          checks &Bank.close/1
+          test "in the cleanup, #{name}", do: :ok
+
+          checks &Bank.fee/2
+          test "nowhere, #{name}", do: :ok
           """,
           "use Bank.Case#{name}\nuse Pluck"
         )
@@ -250,7 +254,11 @@ defmodule PluckTest do
         defmodule Bank.Case#{name} do
           use ExUnit.CaseTemplate
           #{use_pluck}
-          setup do: {:ok, sum: Bank.add(1, 1)}
+
+          setup do
+            on_exit(fn -> Bank.close(1) end)
+            {:ok, sum: Bank.add(1, 1)}
+          end
         end
         """
       end
@@ -259,7 +267,7 @@ defmodule PluckTest do
     File.write!(helper, [cases, "ExUnit.start()"])
 
     {out, _status} = mix(project, ["test"])
-    assert failed(out) == ["in the setup, Without"]
+    assert Enum.sort(failed(out)) == ["nowhere, Above", "nowhere, Without"]
   end
 
   test "a helper with the name of a label is told apart from it", %{project: project} do

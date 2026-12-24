@@ -2,6 +2,10 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
+## Unreleased
+
+- Every `setup` counts, wherever `use Pluck` stands. A `setup` above it, such as one in a case that tests share, ran before Pluck watched, and the label failed with "never called it".
+
 ## 0.4.0 "Dulcimer"
 
 - New: a rule for Credo, `Pluck.Credo.Label`, points out a test with neither a label nor a reason while it is written. Your editor, your agent's hooks or CI may run Credo already, and then nothing else is needed.
