@@ -7,7 +7,7 @@ defmodule Pluck.Credo.Label do
     base_priority: :high,
     category: :warning,
     param_defaults: [
-      tests: [:test],
+      tests: [:test, :property, :feature],
       labels: [:checks, :unlabeled],
       old_tests: "pluck_old_tests.txt"
     ],
@@ -26,7 +26,7 @@ defmodule Pluck.Credo.Label do
           mix pluck.tests "Shop.Cart.total/1"
       """,
       params: [
-        tests: "What defines a test, such as `:property` and `:feature` beside `:test`.",
+        tests: "What defines a test, for a project with a macro of its own that does.",
         labels: "What counts as a label, for a project with a macro that writes some.",
         old_tests: "The file of `mix pluck.check --write-old-tests`. Its tests are left alone."
       ]

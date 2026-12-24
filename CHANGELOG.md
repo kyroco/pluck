@@ -2,9 +2,11 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
-## Unreleased
+## 0.5.0 "Ektara"
 
 - Every `setup` counts, wherever `use Pluck` stands. A `setup` above it, such as one in a case that tests share, ran before Pluck watched, and the label failed with "never called it".
+- The Credo rule knows `property` and `feature` too. It didn't see them, so a label above one counted for the next test, and a test with no label could pass.
+- The README says what Credo does where Pluck is missing or too old.
 
 ## 0.4.0 "Dulcimer"
 

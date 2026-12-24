@@ -106,7 +106,7 @@ Add it to `mix.exs`. In an umbrella, add it to each app that has labeled tests.
 ```elixir
 def deps do
   [
-    {:pluck, "~> 0.4.0", only: :test}
+    {:pluck, "~> 0.5.0", only: :test}
   ]
 end
 ```
@@ -493,6 +493,8 @@ Point your `.credo.exs` at the rule. It is a file in Pluck's folder, so this wor
 
 In an umbrella, do this at the top, where the `deps` folder is. If you already have a `.credo.exs`, add the two lines to it.
 
+If Credo stops with `could not load deps/pluck/credo/label.ex`, run `mix deps.get`: Pluck is missing there, or older than 0.4.0. Where Credo has to run without your test dependencies, write `"deps/pluck/credo/*.ex"` instead. Credo then passes without the rule and only mentions `Ignoring an undefined check`, so let `mix pluck.check` catch what it missed.
+
 Now `mix credo` says what to do about a new test, and to look for an existing one first:
 
 ```text
@@ -531,10 +533,10 @@ case "$file" in
 esac
 ```
 
-The rule knows `test`. If you also have property tests or browser tests, name what defines them:
+The rule knows `test`, `property` and `feature`. If you have a macro of your own that defines tests, name it beside them. Otherwise a label above such a test counts for the next one:
 
 ```elixir
-{Pluck.Credo.Label, tests: [:test, :property, :feature]}
+{Pluck.Credo.Label, tests: [:test, :property, :feature, :page_test]}
 ```
 
 ### Before it is merged
