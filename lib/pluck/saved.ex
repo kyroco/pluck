@@ -99,17 +99,17 @@ defmodule Pluck.Saved do
   defp merged(file, one, lost, part?, nil, _then),
     do: {file |> line(one, lost, []) |> Map.delete("left"), not part?}
 
-  # The file did not change, so all that was known of it holds.
-  defp merged(file, one, lost, _part?, %{"fingerprint" => then} = old, then) do
+  # When the file did not change, what a part of its tests called adds to all that was known of it.
+  defp merged(file, one, lost, true, %{"fingerprint" => then} = old, then) do
     known = Map.keys(old["tests"])
     {file |> line(one, lost, known) |> Map.delete("left") |> keep(old, known), true}
   end
 
-  defp merged(file, one, lost, part?, old, _then) do
+  defp merged(file, one, lost, part?, old, then) do
     {left, line} = file |> line(one, lost, []) |> Map.pop!("left")
     left = Enum.filter(left, &is_map_key(old["tests"], &1))
     line = if left == [], do: line, else: keep(line, old, left)
-    {line, left == [] and not part?}
+    {line, old["fingerprint"] == then or (left == [] and not part?)}
   end
 
   # The test files that this run loaded, unless it left some out: those that were named, or all.
