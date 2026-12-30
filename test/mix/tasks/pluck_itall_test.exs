@@ -63,5 +63,9 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     assert out =~ "Pluck mapped 4 functions and 3 tests."
     assert out =~ "2 tests run Shop.less/2, Shop.paid/2, Shop.total/1\n"
     refute out =~ "Bank."
+
+    {out, status} = mix(project, ["pluck.itall", "--only", "nothing"])
+    assert status != 0
+    assert out =~ "no test ran, so there is nothing to map"
   end
 end
