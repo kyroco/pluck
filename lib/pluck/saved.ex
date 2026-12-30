@@ -72,21 +72,19 @@ defmodule Pluck.Saved do
     lost = found |> Pluck.Run.lost() |> Enum.map(&Pluck.name/1) |> Enum.sort()
 
     ran =
-      for {:file, _app, file, one} <- found, into: %{} do
-        file = Path.relative_to(file, now.root)
-        {file, {line(file, one, lost), narrow? or one.partial}}
-      end
+      for {:file, _app, file, one} <- found,
+          into: %{},
+          do: {Path.relative_to(file, now.root), {one, narrow? or one.partial}}
 
     # A file with no test in it is in the map too, or it would look forgotten.
     nothing = %{tests: [], left: [], setup_all: [], modules: []}
-    empty = Map.new(asked(found, args, now), &{&1, {line(&1, nothing, []), false}})
-    ran = Map.merge(empty, ran)
+    ran = Map.merge(Map.new(asked(found, args, now), &{&1, {nothing, false}}), ran)
 
     old = Map.take(saved, Map.keys(ran))
     then = old |> Map.values() |> Fingerprint.of(now)
 
     lines =
-      for {file, {line, part?}} <- ran, do: merged(line, part?, old[file], then[file])
+      for {file, {one, part?}} <- ran, do: merged(file, one, lost, part?, old[file], then[file])
 
     fresh = Fingerprint.of(for({line, true} <- lines, do: line), now)
     prints = for {%{"file" => file} = line, _} <- lines, do: {file, line, fresh[file] || ""}
@@ -97,24 +95,29 @@ defmodule Pluck.Saved do
     write(Map.merge(saved, lines))
   end
 
-  # A new line with what stays of the old one, and whether it holds all that the file calls now.
-  defp merged(line, part?, nil, _then), do: {Map.delete(line, "left"), not part?}
+  # The new line of a file with what stays of the old one, and whether that is all it calls now.
+  defp merged(file, one, lost, part?, nil, _then),
+    do: {file |> line(one, lost, []) |> Map.delete("left"), not part?}
 
-  # What ran again of a file that did not change says nothing new.
-  defp merged(_line, true, %{"fingerprint" => then} = old, then), do: {old, true}
-
-  defp merged(line, part?, old, then) do
-    {left, line} = Map.pop!(line, "left")
-    left = Enum.filter(left, &is_map_key(old["tests"], &1))
-    line = if left == [], do: line, else: keep(line, old, left)
-    {line, old["fingerprint"] == then or (left == [] and not part?)}
+  # The file did not change, so all that was known of it holds.
+  defp merged(file, one, lost, _part?, %{"fingerprint" => then} = old, then) do
+    known = Map.keys(old["tests"])
+    {file |> line(one, lost, known) |> Map.delete("left") |> keep(old, known), true}
   end
 
-  # The test files that this run loaded, unless it left some out. What is no path is the value of
-  # an option.
+  defp merged(file, one, lost, part?, old, _then) do
+    {left, line} = file |> line(one, lost, []) |> Map.pop!("left")
+    left = Enum.filter(left, &is_map_key(old["tests"], &1))
+    line = if left == [], do: line, else: keep(line, old, left)
+    {line, left == [] and not part?}
+  end
+
+  # The test files that this run loaded, unless it left some out: those that were named, or all.
+  # What is no path is the value of an option. A folder may be one too, so it stands for no file.
   defp asked(found, args, now) do
     some? = Enum.any?(args, &(&1 =~ @fewer or &1 =~ @narrow))
     apps = for {:finished, app, false} <- found, not some?, do: now.apps[app]
+
     # Mix takes a path from the top, and also one as it is inside an app.
     given =
       for arg <- args,
@@ -124,20 +127,22 @@ defmodule Pluck.Saved do
 
     for {file, _} <- now.tests,
         Enum.any?(apps, &Fingerprint.inside?(file, &1)),
-        given == [] or Enum.any?(given, &(file == &1 or Fingerprint.inside?(file, &1))),
+        given == [] or file in given,
         do: file
   end
 
   defp from_root("-" <> _ = option, _cd, _now), do: option
   defp from_root(file, cd, now), do: file |> Path.expand(cd) |> Path.relative_to(now.root)
 
-  defp line(file, one, lost) do
-    # Two modules of a file can have a test of the same name.
+  # `known` are the names that the file's tests have in the map already.
+  defp line(file, one, lost, known) do
+    # Two modules of a file can have a test of the same name, also when only one of them started.
     ids = for({test, _} <- one.tests, uniq: true, do: {test.module, test.name}) ++ one.left
     twice = Enum.frequencies_by(ids, &elem(&1, 1))
 
     called = fn {module, name} ->
-      if twice[name] > 1, do: "#{Pluck.name(module)} #{short(name)}", else: short(name)
+      whole = "#{Pluck.name(module)} #{short(name)}"
+      if twice[name] > 1 or whole in known, do: whole, else: short(name)
     end
 
     tests = for {test, calls} <- one.tests, do: {called.({test.module, test.name}), test, calls}
@@ -171,7 +176,7 @@ defmodule Pluck.Saved do
 
   defp names(functions), do: functions |> Enum.map(&Pluck.name/1) |> Enum.uniq() |> Enum.sort()
 
-  # What the tests called that are still there and did not run this time.
+  # Adds what these tests of the old line called, unless they ran again.
   defp keep(line, old, left) do
     line =
       Enum.reduce(~w(tests lines labels), line, fn key, line ->

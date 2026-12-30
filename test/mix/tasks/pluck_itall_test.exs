@@ -160,9 +160,9 @@ defmodule Mix.Tasks.Pluck.ItallTest do
       String.replace(File.read!(file), "Shop.owed([1])", "assert(Shop.owed([1]) == 3)")
     )
 
-    {_, _} = mix(project, ["pluck.itall", owing])
+    {_, _} = mix(project, ["pluck.itall", owing, "--include", "slow"])
     twins = saved_map(project)[owing]
-    assert map_size(twins["tests"]) == 2
+    assert map_size(twins["tests"]) == 3
     {out, _} = mix(project, ["pluck.itall", owing, "--max-failures=1", "--seed=0"])
     assert out =~ "Pluck mapped 4 functions and 1 test."
     assert saved_map(project)[owing] == twins
