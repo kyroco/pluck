@@ -27,8 +27,8 @@ defmodule Pluck.Fingerprint do
         {path, for(file <- scripts, inside?(file, path), do: [file, read(root, file)]) |> short()}
       end)
 
-    now = %__MODULE__{root: root, apps: apps, tests: %{}, helpers: helpers, beams: beams}
-    %{now | tests: at_once(tests, &{&1, text(&1, now)})}
+    tests = at_once(tests, &{&1, text(&1, root)})
+    %__MODULE__{root: root, apps: apps, tests: tests, helpers: helpers, beams: beams}
   end
 
   # Whether the map would have the function if a test called it. It has what the project's authors
@@ -78,17 +78,18 @@ defmodule Pluck.Fingerprint do
   def of(lines, now) do
     lines =
       for line <- lines,
-          do: {line["file"], now.tests[line["file"]] || text(line["file"], now), ran(line)}
+          do: {line["file"], now.tests[line["file"]] || text(line["file"], now.root), ran(line)}
 
     code =
       lines
       |> Enum.flat_map(fn {_, {_, named}, ran} -> named ++ ran end)
       |> Enum.uniq()
-      |> at_once(&{&1, code(now.beams[&1])})
+      |> Enum.flat_map(&if beam = now.beams[&1], do: [{&1, beam}], else: [])
+      |> at_once(fn {module, beam} -> {module, code(beam)} end)
 
     Map.new(lines, fn {file, {own, named}, ran} ->
       helpers = for {path, short} <- Enum.sort(now.helpers), inside?(file, path), do: short
-      ran = for module <- Enum.sort(Enum.uniq(named ++ ran)), do: [module, code[module]]
+      ran = for module <- Enum.sort(Enum.uniq(named ++ ran)), do: [module, code[module] || []]
       {file, own <> short([helpers, ran])}
     end)
   end
@@ -101,14 +102,17 @@ defmodule Pluck.Fingerprint do
     for(function <- functions, uniq: true, do: module(function)) ++ (line["modules"] || [])
   end
 
-  def module(function), do: String.replace(function, ~r"\.[^.]*/\d+$", "")
+  defp module(function) do
+    {dot, 1} = function |> :binary.matches(".") |> List.last()
+    binary_part(function, 0, dot)
+  end
 
-  # A test file, and the project's modules it names. One it only uses while it is compiled, such as
+  # A test file, and the modules it names. One it only uses while it is compiled, such as
   # a shared case or a struct, can change the test too.
-  defp text(file, now) do
-    text = read(now.root, file)
+  defp text(file, root) do
+    text = read(root, file)
     named = for [name] <- Regex.scan(~r/\b[A-Z]\w*(?:\.[A-Z]\w*)*/, text), uniq: true, do: name
-    {short(text), Enum.filter(named, &is_map_key(now.beams, &1))}
+    {short(text), named}
   end
 
   defp read(root, file) do
@@ -117,8 +121,6 @@ defmodule Pluck.Fingerprint do
       _ -> ""
     end
   end
-
-  defp code(nil), do: "none"
 
   defp code({path, before}) do
     with true <- stat(path) == before,
@@ -133,6 +135,7 @@ defmodule Pluck.Fingerprint do
   defp short(text),
     do: text |> :erlang.md5() |> binary_part(0, 4) |> Base.encode16(case: :lower)
 
+  # Each item is copied to a process of its own, and so is what `fun` holds, which should be little.
   defp at_once(list, fun) do
     list
     |> Task.async_stream(fun, ordered: false, timeout: :infinity)
