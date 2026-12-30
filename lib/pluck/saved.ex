@@ -100,6 +100,9 @@ defmodule Pluck.Saved do
   # A new line with what stays of the old one, and whether it holds all that the file calls now.
   defp merged(line, part?, nil, _then), do: {Map.delete(line, "left"), not part?}
 
+  # What ran again of a file that did not change says nothing new.
+  defp merged(_line, true, %{"fingerprint" => then} = old, then), do: {old, true}
+
   defp merged(line, part?, old, then) do
     {left, line} = Map.pop!(line, "left")
     left = Enum.filter(left, &is_map_key(old["tests"], &1))
@@ -112,7 +115,12 @@ defmodule Pluck.Saved do
   defp asked(found, args, now) do
     some? = Enum.any?(args, &(&1 =~ @fewer or &1 =~ @narrow))
     apps = for {:finished, app, false} <- found, not some?, do: now.apps[app]
-    given = Enum.filter(args, &File.exists?(Path.expand(&1, now.root)))
+    # Mix takes a path from the top, and also one as it is inside an app.
+    given =
+      for arg <- args,
+          path <- [arg | Enum.map(apps, &Path.join(&1, arg))],
+          File.exists?(Path.expand(path, now.root)),
+          do: path
 
     for {file, _} <- now.tests,
         Enum.any?(apps, &Fingerprint.inside?(file, &1)),
