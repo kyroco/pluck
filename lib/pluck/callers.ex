@@ -6,7 +6,7 @@ defmodule Pluck.Callers do
   use GenServer
 
   @impl true
-  def init(_opts) do
+  def init(opts) do
     Pluck.Run.add([:started])
     session = :trace.session_create(:pluck_callers, self(), [])
     asked = Pluck.Run.given()
@@ -36,7 +36,11 @@ defmodule Pluck.Callers do
        cleanups: %{},
        names: names || %{},
        fit: MapSet.new(),
-       ran: %{}
+       ran: %{},
+       setups: %{},
+       files: %{},
+       partial: MapSet.new(),
+       cut_short: opts[:only_test_ids] != nil
      }}
   end
 
@@ -84,14 +88,40 @@ defmodule Pluck.Callers do
   defp note({:trace, pid, :call, {ExUnit.OnExitHandler, :run, 2}, test}, state),
     do: put_in(state.cleanups[pid], test)
 
-  defp note({:trace, parent, :spawn, child, _mfa}, state),
+  defp note({:trace, parent, :spawn, child, {ExUnit.OnExitHandler, _, _}}, state),
     do: put_in(state.parents[child], state.cleanups[parent] || parent)
+
+  defp note({:trace, parent, :spawn, child, mfa}, state) do
+    state = put_in(state.parents[child], parent)
+    if module = sets_up(mfa), do: put_in(state.setups[child], module), else: state
+  end
 
   defp note(_message, state), do: state
 
+  # ExUnit runs a module's `setup_all` in a process of its own, before any test of the module. The
+  # process has no label, but the function it starts with holds the module.
+  defp sets_up({:erlang, :apply, [fun, []]}) when is_function(fun) do
+    with {:module, ExUnit.Runner} <- Function.info(fun, :module),
+         {:env, held} <- Function.info(fun, :env),
+         %{name: module} <- Enum.find(held, &is_struct(&1, ExUnit.TestModule)),
+         do: module,
+         else: (_ -> nil)
+  end
+
+  defp sets_up(_mfa), do: nil
+
   @impl true
+  def handle_cast({:module_started, module}, state),
+    do: {:noreply, put_in(state.files[module.name], module.file)}
+
+  # Its `setup_all` failed, so nobody knows what the test calls.
+  def handle_cast({:test_finished, %{state: {:invalid, _}} = test}, state),
+    do: {:noreply, update_in(state.partial, &MapSet.put(&1, state.files[test.module]))}
+
+  def handle_cast(:max_failures_reached, state), do: {:noreply, %{state | cut_short: true}}
+
   def handle_cast({:test_finished, %{state: {left_out, _}}}, state)
-      when left_out in [:excluded, :skipped, :invalid],
+      when left_out in [:excluded, :skipped],
       do: {:noreply, state}
 
   def handle_cast({:test_finished, test}, state),
@@ -112,49 +142,81 @@ defmodule Pluck.Callers do
 
     found =
       for pid <- pids, test <- tests_of(pid, state), uniq: true do
-        if test, do: {:test, Pluck.Run.describe(state.ran[test])}, else: {:no_test, pid}
+        if ran = state.ran[test], do: {:test, Pluck.Run.describe(ran)}, else: {:no_test, pid}
       end
 
     [lost([module], state) | found]
   end
 
-  defp found({:apps, _}, %{ran: ran}) when ran == %{}, do: []
-
   defp found({:apps, apps}, state) do
+    modules =
+      for app <- apps, module <- modules(app), Code.ensure_loaded?(module), do: {app, module}
+
     written =
-      for app <- apps,
-          module <- modules(app),
-          Code.ensure_loaded?(module),
+      for {app, module} <- modules,
           {mfa, file, line} <- Pluck.Functions.written(module),
           do: {app, mfa, file, line}
 
     # One function at a time, since thousands of processes may have called each of thousands.
-    {called, _} =
-      for {_, mfa, _, _} <- written, reduce: {%{}, %{}} do
-        {called, known} ->
-          pids = state.session |> Pluck.Counts.read(mfa) |> Map.keys()
+    {called, known} = called(for({_, mfa, _, _} <- written, do: {mfa, mfa}), %{}, state)
 
-          known =
-            Enum.reduce(pids, known, &Map.put_new_lazy(&2, &1, fn -> tests_of(&1, state) end))
+    # What a macro wrote is not in the map, but a change to its module can change the test.
+    listed = MapSet.new(written, &elem(&1, 1))
 
-          tests = pids |> Enum.flat_map(&known[&1]) |> Enum.uniq()
-          add = fn test, called -> Map.update(called, test, [mfa], &[mfa | &1]) end
-          {Enum.reduce(tests, called, add), known}
-      end
+    unlisted =
+      for {_, module} <- modules,
+          {name, arity} <- module.module_info(:functions),
+          name != :module_info,
+          mfa = {module, name, arity},
+          mfa not in listed,
+          do: {mfa, module}
+
+    {ran, _} = called(unlisted, known, state)
 
     app = Mix.Project.config()[:app]
+    tests = Enum.group_by(state.ran, fn {{module, _}, _} -> state.files[module] end)
 
-    ran =
-      for {id, test} <- state.ran, do: {:ran, app, Pluck.Run.describe(test), called[id] || []}
+    files =
+      for {file, modules} <- Enum.group_by(state.files, &elem(&1, 1), &elem(&1, 0)) do
+        tests = tests[file] || []
+        setups = for module <- modules, do: {:setup_all, module}
+        of = fn ids, from -> ids |> Enum.flat_map(&(from[&1] || [])) |> Enum.uniq() end
+
+        {:file, app, file,
+         %{
+           tests: for({id, test} <- tests, do: {Pluck.Run.describe(test), called[id] || []}),
+           setup_all: of.(setups, called),
+           modules: of.(setups ++ Enum.map(tests, &elem(&1, 0)), ran),
+           partial: state.cut_short or file in state.partial
+         }}
+      end
 
     # What the app's author wrote, without what sits in its test folder.
     own =
       for {^app, mfa, file, line} <- written,
+          state.ran != %{},
           not String.starts_with?(Path.relative_to_cwd(file || ""), "test/"),
           do: {:written, app, mfa, file, line}
 
-    modules = for {_, {module, _, _}, _, _} <- written, uniq: true, do: module
-    [lost(modules, state), {:in_no_test, called[nil] || []} | ran ++ own]
+    in_no_test = for {id, mfas} <- called, not is_map_key(state.ran, id), mfa <- mfas, do: mfa
+    lost = lost(Enum.map(modules, &elem(&1, 1)), state)
+    [{:finished, app}, lost, {:in_no_test, Enum.uniq(in_no_test)}] ++ files ++ own
+  end
+
+  # What each test, `setup_all` and nobody (nil) called: the second of each pair, if it called the
+  # first. `known` keeps who each process worked for.
+  defp called(functions, known, state) do
+    for {mfa, as} <- functions, reduce: {%{}, known} do
+      {called, known} ->
+        pids = state.session |> Pluck.Counts.read(mfa) |> Map.keys()
+
+        known =
+          Enum.reduce(pids, known, &Map.put_new_lazy(&2, &1, fn -> tests_of(&1, state) end))
+
+        who = pids |> Enum.flat_map(&known[&1]) |> Enum.uniq()
+        add = fn one, called -> Map.update(called, one, [as], &[as | &1]) end
+        {Enum.reduce(who, called, add), known}
+    end
   end
 
   defp lost(modules, state),
@@ -168,16 +230,23 @@ defmodule Pluck.Callers do
   end
 
   # A process that says who it works for is believed before the one that started it. One that said
-  # so more than once worked for each of them, and nobody can tell which call was for whom.
+  # so more than once worked for each of them, and nobody can tell which call was for whom. What
+  # belongs to no test may belong to the `setup_all` of a test file.
   defp tests_of(pid, state) do
     named = fn name ->
-      for who <- Pluck.Names.written(state.names, pid, name),
-          test = Enum.find_value(who, &test_of(&1, state)),
-          uniq: true,
-          do: test
+      state.names |> Pluck.Names.written(pid, name) |> Enum.reject(&(&1 == []))
     end
 
-    with [] <- named.(:"$callers"), [] <- named.(:"$ancestors"), do: [test_of(pid, state)]
+    ways = [named.(:"$callers"), named.(:"$ancestors"), [[pid]]]
+
+    find = fn of ->
+      Enum.find_value(ways, fn way ->
+        found = for who <- way, one = Enum.find_value(who, &of.(&1, state)), uniq: true, do: one
+        if found != [], do: found
+      end)
+    end
+
+    find.(&test_of/2) || find.(&setup_of/2) || [nil]
   end
 
   defp test_of(pid, state) do
@@ -186,5 +255,11 @@ defmodule Pluck.Callers do
     if is_map_key(state.ran, label),
       do: label,
       else: state.parents[pid] && test_of(state.parents[pid], state)
+  end
+
+  defp setup_of(pid, state) do
+    if module = state.setups[pid],
+      do: {:setup_all, module},
+      else: state.parents[pid] && setup_of(state.parents[pid], state)
   end
 end

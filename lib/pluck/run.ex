@@ -7,6 +7,17 @@ defmodule Pluck.Run do
   @out "PLUCK_OUT"
   @given "PLUCK_GIVEN"
 
+  # The map belongs to the environment that the tests run in, which mix may not have been told.
+  def in_test_env(args, task, fun) do
+    if "#{Mix.env()}" == System.get_env("MIX_ENV", "test") do
+      fun.()
+    else
+      options = [env: [{"MIX_ENV", "test"}], into: IO.stream(), stderr_to_stdout: true]
+      {_, status} = System.cmd("mix", [task | args], options)
+      if status != 0, do: exit({:shutdown, status})
+    end
+  end
+
   # `quiet: true` shows what mix prints only when the run fails.
   def collect(formatter, args, given, opts \\ []) do
     out =
