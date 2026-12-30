@@ -8,37 +8,61 @@ defmodule Pluck.Saved do
   #
   # Beside those, `lines` has the line of each test, `labels` the functions it names, `modules` the
   # modules that ran without a function of the map, and `lost` those that a test loaded again.
-  # A line whose fingerprint is empty holds only a part of what its file calls.
+  # A line whose fingerprint is empty holds only a part of what its file calls, or some that is old.
 
   alias Pluck.Fingerprint
 
+  # What makes a run leave out some of a file's tests, and what makes it leave out whole files.
   @narrow ~r/^(--only|--exclude|--name-pattern|-n)(=|$)|:\d+$/
+  @fewer ~r/^--(failed|stale|partitions)(=|$)/
 
   def path, do: Path.join(Mix.Project.build_path(), "pluck_map.jsonl")
 
   # The lines by file, without those of test files that are gone.
   def read(now) do
-    with {:ok, text} <- File.read(path()) do
-      for json <- String.split(text, "\n", trim: true),
-          {:ok, %{"file" => file, "fingerprint" => _, "setup_all" => _, "tests" => _} = line} <-
-            [JSON.decode(json)],
-          File.exists?(Path.expand(file, now.root)),
-          into: %{},
-          do: {file, line}
-    else
-      _ -> %{}
-    end
+    text =
+      case File.read(path()) do
+        {:ok, text} -> text
+        _ -> ""
+      end
+
+    for json <- String.split(text, "\n", trim: true),
+        {:ok, %{"file" => file, "fingerprint" => _, "setup_all" => _, "tests" => _} = line} <-
+          [JSON.decode(json)],
+        File.exists?(Path.expand(file, now.root)),
+        into: %{},
+        do: {file, line}
   end
 
-  # From inside one app of an umbrella, the lines of that app's tests.
-  def here(now), do: Map.filter(read(now), fn {file, _} -> here?(file, now) end)
+  # From inside one app of an umbrella, only that app's tests can be run and checked.
+  def here?(file, now), do: Path.type(shown(file, now)) == :relative
   def tests_here(now), do: for({file, _} <- now.tests, here?(file, now), do: file)
-  defp here?(file, now), do: Path.type(shown(file, now)) == :relative
+
+  # Runs these test files. From the top of an umbrella, mix finds only those in `apps/`.
+  def run_files(files, now) do
+    {strange, usual} =
+      Enum.split_with(files, fn file ->
+        Mix.Project.umbrella?() and not String.starts_with?(file, "apps/")
+      end)
+
+    apart =
+      for {_, path} <- now.apps,
+          mine = Enum.filter(strange, &Fingerprint.inside?(&1, path)),
+          mine != [] do
+        cd = Path.expand(path, now.root)
+        run(Enum.map(mine, &Path.relative_to(&1, path)), now, cd)
+      end
+
+    together = if usual != [], do: [run(Enum.map(usual, &shown(&1, now)), now)], else: []
+    Enum.find_value(together ++ apart, 0, fn {status, _} -> if status != 0, do: status end)
+  end
 
   # Runs tests, and puts what they call in the map. `now` is the project from before the run.
-  def run(args, now) do
-    {status, found} = Pluck.Run.collect(Pluck.Callers, args, {:apps, Map.keys(now.apps)})
-    if "--dry-run" not in args, do: save(found, args, now)
+  def run(args, now, cd \\ File.cwd!()) do
+    printed = args ++ ["--formatter", "ExUnit.CLIFormatter"]
+    given = {:apps, Map.keys(now.apps)}
+    {status, found} = Pluck.Run.collect(Pluck.Callers, printed, given, cd: cd)
+    if "--dry-run" not in args, do: save(found, Enum.map(args, &from_root(&1, cd, now)), now)
     {status, found}
   end
 
@@ -54,54 +78,61 @@ defmodule Pluck.Saved do
       end
 
     # A file with no test in it is in the map too, or it would look forgotten.
-    nothing = %{tests: [], setup_all: [], modules: []}
-    ran = Map.merge(Map.new(asked(found, args, now), &{&1, {line(&1, nothing, []), false}}), ran)
+    nothing = %{tests: [], left: [], setup_all: [], modules: []}
+    empty = Map.new(asked(found, args, now), &{&1, {line(&1, nothing, []), false}})
+    ran = Map.merge(empty, ran)
 
-    then = saved |> Map.take(Map.keys(ran)) |> Map.values() |> Fingerprint.of(now)
+    old = Map.take(saved, Map.keys(ran))
+    then = old |> Map.values() |> Fingerprint.of(now)
 
     lines =
-      for {file, {line, part?}} <- ran do
-        old = saved[file]
-        current? = old != nil and old["fingerprint"] == then[file]
-        line = if old && (part? or current?), do: keep(line, old), else: line
-        {line, current? or not part?}
-      end
+      for {file, {line, part?}} <- ran, do: merged(line, part?, old[file], then[file])
 
     fresh = Fingerprint.of(for({line, true} <- lines, do: line), now)
+    prints = for {%{"file" => file} = line, _} <- lines, do: {file, line, fresh[file] || ""}
 
     lines =
-      for {%{"file" => file} = line, _} <- lines,
-          into: %{},
-          do: {file, Map.put(line, "fingerprint", fresh[file] || "")}
+      Map.new(prints, fn {file, line, print} -> {file, Map.put(line, "fingerprint", print)} end)
 
     write(Map.merge(saved, lines))
   end
 
-  # The test files that this run loaded, when it was asked for whole files.
-  defp asked(found, args, now) do
-    apps = for {:finished, app} <- found, do: now.apps[app]
+  # A new line with what stays of the old one, and whether it holds all that the file calls now.
+  defp merged(line, part?, nil, _then), do: {Map.delete(line, "left"), not part?}
 
-    files =
-      for file <- Map.keys(now.tests), Enum.any?(apps, &Fingerprint.inside?(file, &1)), do: file
-
-    case Enum.reject(args, &String.starts_with?(&1, "-")) do
-      [] -> files
-      given -> Enum.filter(files, &(&1 in Enum.map(given, fn one -> from_root(one, now) end)))
-    end
+  defp merged(line, part?, old, then) do
+    {left, line} = Map.pop!(line, "left")
+    left = Enum.filter(left, &is_map_key(old["tests"], &1))
+    line = if left == [], do: line, else: keep(line, old, left)
+    {line, old["fingerprint"] == then or (left == [] and not part?)}
   end
 
-  defp from_root(file, now), do: file |> Path.expand() |> Path.relative_to(now.root)
+  # The test files that this run loaded, unless it left some out. What is no path is the value of
+  # an option.
+  defp asked(found, args, now) do
+    some? = Enum.any?(args, &(&1 =~ @fewer or &1 =~ @narrow))
+    apps = for {:finished, app, false} <- found, not some?, do: now.apps[app]
+    given = Enum.filter(args, &File.exists?(Path.expand(&1, now.root)))
+
+    for {file, _} <- now.tests,
+        Enum.any?(apps, &Fingerprint.inside?(file, &1)),
+        given == [] or Enum.any?(given, &(file == &1 or Fingerprint.inside?(file, &1))),
+        do: file
+  end
+
+  defp from_root("-" <> _ = option, _cd, _now), do: option
+  defp from_root(file, cd, now), do: file |> Path.expand(cd) |> Path.relative_to(now.root)
 
   defp line(file, one, lost) do
     # Two modules of a file can have a test of the same name.
-    twice = one.tests |> Enum.frequencies_by(fn {test, _} -> test.name end)
+    ids = for({test, _} <- one.tests, uniq: true, do: {test.module, test.name}) ++ one.left
+    twice = Enum.frequencies_by(ids, &elem(&1, 1))
 
-    tests =
-      for {test, functions} <- one.tests do
-        name = short(test.name)
-        name = if twice[test.name] > 1, do: "#{Pluck.name(test.module)} #{name}", else: name
-        {name, test, functions}
-      end
+    called = fn {module, name} ->
+      if twice[name] > 1, do: "#{Pluck.name(module)} #{short(name)}", else: short(name)
+    end
+
+    tests = for {test, calls} <- one.tests, do: {called.({test.module, test.name}), test, calls}
 
     listed = Enum.concat([one.setup_all | Enum.map(one.tests, &elem(&1, 1))])
     other = one.modules -- Enum.map(listed, &elem(&1, 0))
@@ -125,28 +156,23 @@ defmodule Pluck.Saved do
           do: {name, names(Enum.map(functions, &Pluck.mfa/1))}
         ),
       "modules" => names(other),
-      "lost" => lost
+      "lost" => lost,
+      "left" => Enum.map(one.left, called)
     }
   end
 
   defp names(functions), do: functions |> Enum.map(&Pluck.name/1) |> Enum.uniq() |> Enum.sort()
 
-  # What the tests called that did not run this time.
-  defp keep(line, old) do
-    left = Map.keys(old["tests"]) -- Map.keys(line["tests"])
-
-    if left == [] do
-      line
-    else
-      line =
-        Enum.reduce(~w(tests lines labels), line, fn key, line ->
-          Map.update!(line, key, &Map.merge(Map.take(old[key] || %{}, left), &1))
-        end)
-
-      Enum.reduce(~w(setup_all modules lost), line, fn key, line ->
-        Map.update!(line, key, &Enum.sort(Enum.uniq(&1 ++ (old[key] || []))))
+  # What the tests called that are still there and did not run this time.
+  defp keep(line, old, left) do
+    line =
+      Enum.reduce(~w(tests lines labels), line, fn key, line ->
+        Map.update!(line, key, &Map.merge(Map.take(old[key] || %{}, left), &1))
       end)
-    end
+
+    Enum.reduce(~w(setup_all modules lost), line, fn key, line ->
+      Map.update!(line, key, &Enum.sort(Enum.uniq(&1 ++ (old[key] || []))))
+    end)
   end
 
   # Another run may read the map meanwhile, so it changes in one step.

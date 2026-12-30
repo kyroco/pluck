@@ -39,6 +39,8 @@ defmodule Pluck.Callers do
        ran: %{},
        setups: %{},
        files: %{},
+       tests: %{},
+       skipped: MapSet.new(),
        partial: MapSet.new(),
        cut_short: opts[:only_test_ids] != nil
      }}
@@ -112,7 +114,14 @@ defmodule Pluck.Callers do
 
   @impl true
   def handle_cast({:module_started, module}, state),
-    do: {:noreply, put_in(state.files[module.name], module.file)}
+    do:
+      {:noreply,
+       %{
+         state
+         | files: Map.put(state.files, module.name, module.file),
+           tests:
+             Map.put(state.tests, module.name, Enum.map(module.tests, &{module.name, &1.name}))
+       }}
 
   # Its `setup_all` failed, so nobody knows what the test calls.
   def handle_cast({:test_finished, %{state: {:invalid, _}} = test}, state),
@@ -120,9 +129,10 @@ defmodule Pluck.Callers do
 
   def handle_cast(:max_failures_reached, state), do: {:noreply, %{state | cut_short: true}}
 
-  def handle_cast({:test_finished, %{state: {left_out, _}}}, state)
-      when left_out in [:excluded, :skipped],
-      do: {:noreply, state}
+  def handle_cast({:test_finished, %{state: {:excluded, _}}}, state), do: {:noreply, state}
+
+  def handle_cast({:test_finished, %{state: {:skipped, _}} = test}, state),
+    do: {:noreply, update_in(state.skipped, &MapSet.put(&1, {test.module, test.name}))}
 
   def handle_cast({:test_finished, test}, state),
     do: {:noreply, put_in(state.ran[{test.module, test.name}], test)}
@@ -159,48 +169,55 @@ defmodule Pluck.Callers do
 
     # One function at a time, since thousands of processes may have called each of thousands.
     {called, known} = called(for({_, mfa, _, _} <- written, do: {mfa, mfa}), %{}, state)
-
-    # What a macro wrote is not in the map, but a change to its module can change the test.
-    listed = MapSet.new(written, &elem(&1, 1))
-
-    unlisted =
-      for {_, module} <- modules,
-          {name, arity} <- module.module_info(:functions),
-          name != :module_info,
-          mfa = {module, name, arity},
-          mfa not in listed,
-          do: {mfa, module}
-
-    {ran, _} = called(unlisted, known, state)
+    {ran, _} = called(unlisted(modules, written), known, state)
 
     app = Mix.Project.config()[:app]
-    tests = Enum.group_by(state.ran, fn {{module, _}, _} -> state.files[module] end)
-
-    files =
-      for {file, modules} <- Enum.group_by(state.files, &elem(&1, 1), &elem(&1, 0)) do
-        tests = tests[file] || []
-        setups = for module <- modules, do: {:setup_all, module}
-        of = fn ids, from -> ids |> Enum.flat_map(&(from[&1] || [])) |> Enum.uniq() end
-
-        {:file, app, file,
-         %{
-           tests: for({id, test} <- tests, do: {Pluck.Run.describe(test), called[id] || []}),
-           setup_all: of.(setups, called),
-           modules: of.(setups ++ Enum.map(tests, &elem(&1, 0)), ran),
-           partial: state.cut_short or file in state.partial
-         }}
-      end
-
-    # What the app's author wrote, without what sits in its test folder.
-    own =
-      for {^app, mfa, file, line} <- written,
-          state.ran != %{},
-          not String.starts_with?(Path.relative_to_cwd(file || ""), "test/"),
-          do: {:written, app, mfa, file, line}
-
     in_no_test = for {id, mfas} <- called, not is_map_key(state.ran, id), mfa <- mfas, do: mfa
     lost = lost(Enum.map(modules, &elem(&1, 1)), state)
-    [{:finished, app}, lost, {:in_no_test, Enum.uniq(in_no_test)}] ++ files ++ own
+
+    [{:finished, app, state.cut_short}, lost, {:in_no_test, Enum.uniq(in_no_test)}] ++
+      files(app, called, ran, state) ++ own(app, written, state)
+  end
+
+  # What a macro wrote is not in the map, but a change to its module can change the test.
+  defp unlisted(modules, written) do
+    listed = MapSet.new(written, &elem(&1, 1))
+
+    for {_, module} <- modules,
+        {name, arity} <- module.module_info(:functions),
+        name != :module_info,
+        mfa = {module, name, arity},
+        mfa not in listed,
+        do: {mfa, module}
+  end
+
+  # What each test file called.
+  defp files(app, called, ran, state) do
+    for {file, modules} <- Enum.group_by(state.files, &elem(&1, 1), &elem(&1, 0)) do
+      ids = modules |> Enum.flat_map(&state.tests[&1]) |> Enum.uniq()
+      {done, left} = Enum.split_with(ids, &is_map_key(state.ran, &1))
+      setups = for module <- modules, do: {:setup_all, module}
+      of = fn ids, from -> ids |> Enum.flat_map(&(from[&1] || [])) |> Enum.uniq() end
+
+      {:file, app, file,
+       %{
+         tests: for(id <- done, do: {Pluck.Run.describe(state.ran[id]), called[id] || []}),
+         setup_all: of.(setups, called),
+         modules: of.(setups ++ done, ran),
+         # The tests that did not run, and would with other options.
+         left: Enum.reject(left, &(&1 in state.skipped)),
+         partial: state.cut_short or file in state.partial
+       }}
+    end
+  end
+
+  # What the app's author wrote, without what sits in its test folder.
+  defp own(_app, _written, %{ran: ran}) when ran == %{}, do: []
+
+  defp own(app, written, _state) do
+    for {^app, mfa, file, line} <- written,
+        not String.starts_with?(Path.relative_to_cwd(file || ""), "test/"),
+        do: {:written, app, mfa, file, line}
   end
 
   # What each test, `setup_all` and nobody (nil) called: the second of each pair, if it called the
@@ -239,14 +256,14 @@ defmodule Pluck.Callers do
 
     ways = [named.(:"$callers"), named.(:"$ancestors"), [[pid]]]
 
-    find = fn of ->
-      Enum.find_value(ways, fn way ->
-        found = for who <- way, one = Enum.find_value(who, &of.(&1, state)), uniq: true, do: one
-        if found != [], do: found
-      end)
-    end
+    Enum.find_value([&test_of/2, &setup_of/2], [nil], fn of ->
+      Enum.find_value(ways, &worked_for(&1, of, state))
+    end)
+  end
 
-    find.(&test_of/2) || find.(&setup_of/2) || [nil]
+  defp worked_for(way, of, state) do
+    found = for who <- way, one = Enum.find_value(who, &of.(&1, state)), uniq: true, do: one
+    if found != [], do: found
   end
 
   defp test_of(pid, state) do

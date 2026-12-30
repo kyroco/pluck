@@ -88,7 +88,7 @@ defmodule Mix.Tasks.Pluck.CallersTest do
     # From inside one app, a caller in another is not checked, and is not kept quiet either.
     assert {[], [], out} = callers(project, "Bank.take/2", "apps/bank")
     refute out =~ "The map is current"
-    assert out =~ "1 test file outside this app"
+    assert out =~ "By the saved map, 1 test file outside this app called it too"
     assert out =~ "shop/test/paying_test.exs"
   end
 
@@ -179,7 +179,7 @@ defmodule Mix.Tasks.Pluck.CallersTest do
 
     {out, status} = mix(project, ["pluck.itall"])
     assert status == 0, out
-    File.write!(bank, String.replace(File.read!(bank), "a - b", "a - b - 0"))
+    File.write!(bank, String.replace(File.read!(bank), "a - b", "a - b + 1"))
     assert {["pays"], ["pays"], _} = callers(project, "Shop.paid/2")
   end
 end

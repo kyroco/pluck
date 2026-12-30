@@ -18,7 +18,7 @@ defmodule Pluck.Run do
     end
   end
 
-  # `quiet: true` shows what mix prints only when the run fails.
+  # `quiet: true` shows what mix prints only when the run fails. `cd` is where to run it.
   def collect(formatter, args, given, opts \\ []) do
     out =
       Path.join(System.tmp_dir!(), "pluck_#{System.pid()}_#{System.unique_integer([:positive])}")
@@ -34,7 +34,8 @@ defmodule Pluck.Run do
 
       args = ["pluck.run" | args] ++ ["--formatter", inspect(formatter)]
       into = if opts[:quiet], do: "", else: IO.stream()
-      {printed, status} = System.cmd("mix", args, env: env, into: into, stderr_to_stdout: true)
+      options = [env: env, into: into, stderr_to_stdout: true, cd: opts[:cd] || File.cwd!()]
+      {printed, status} = System.cmd("mix", args, options)
       if opts[:quiet] && status != 0, do: IO.write(printed)
       found = out |> File.stream!() |> Enum.flat_map(&decode/1)
 

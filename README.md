@@ -437,7 +437,9 @@ mix pluck.callers "Shop.Cart.total/1" test/shop --include slow
 
 The map holds functions, and not the values they were called with. The tests also run each time when you ask about [one event](#functions-that-do-many-jobs), about a function that a macro wrote, and about one that isn't your project's own.
 
-Tests that didn't run are not listed. A test that failed may be missing, because it may have stopped before the call.
+A test that `mix test` normally leaves out is in the map once you ran `mix pluck.itall --include slow`, or with the option it needs. When its file is out of date, the answer keeps it and says that not every test ran. A test that failed may be missing, because it may have stopped before the call.
+
+From inside one app of an umbrella, only that app's tests run and are checked. A test file of another app that calls the function is named, and you can ask again from the top.
 
 ## Map every function to its tests
 
@@ -498,12 +500,12 @@ It has one line of JSON for each test file, so a tool can read it. This is one l
  "labels":{"an empty cart costs nothing":["Shop.Cart.total/1"]}}
 ```
 
-- `fingerprint` changes when the test file does, or code that its tests ran. It is empty when only some of the file's tests have run.
+- `fingerprint` changes when the test file does, or code that its tests ran. It is empty when only some of the file's tests have run, or when one was left out and what it called is old.
 - `tests` has the functions that each test calls, in every app of an umbrella. `setup_all` has those that ran once for the whole file.
 - `lines` and `labels` have the line of each test and the functions it names.
-- `modules` has the modules that ran without a function of the map, and `lost` those that a test loaded again. Both are there only when they hold something.
+- `modules` has the modules that ran without a function of the map, and `lost` those that a test loaded again, so that their calls are not all known. Both are there only when they hold something.
 
-A comment or a moved line in your code doesn't make a test file out of date, since Pluck compares what the compiler made of it. A change to `test_helper.exs`, or to another script in the test folder that isn't a test file, does so for all of the app's test files. A change outside your project's code, such as a setting, a template that isn't compiled, or SQL, doesn't show. Nor does a new version of a dependency.
+A comment or a moved line in your code doesn't make a test file out of date, since Pluck compares what the compiler made of it. A change to `test_helper.exs`, or to another script in a test folder that isn't a test file, does so for all of the app's test files. A change outside your project's code, such as a setting, a template that isn't compiled, or SQL, doesn't show. Nor does a new version of a dependency.
 
 Plain `mix test` doesn't touch the map. `mix pluck.itall` with no arguments runs everything and updates all of it.
 

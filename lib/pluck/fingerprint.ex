@@ -16,11 +16,11 @@ defmodule Pluck.Fingerprint do
     apps = Map.new(apps(), fn {app, path} -> {app, Path.relative_to(Path.expand(path), root)} end)
     beams = for {app, _} <- apps, beam <- beams(app), into: %{}, do: beam
 
-    {tests, scripts} =
-      for {_, path} <- apps, file <- Path.wildcard(Path.join([root, path, "test/**/*.exs"])) do
-        Path.relative_to(file, root)
-      end
-      |> Enum.split_with(&String.ends_with?(&1, "_test.exs"))
+    found = for {app, path} <- apps, do: test_files(app, Path.expand(path, root))
+    [tests, scripts] = for at <- [0, 1], do: Enum.flat_map(found, &elem(&1, at))
+
+    [tests, scripts] =
+      for files <- [tests, scripts], do: Enum.map(files, &Path.relative_to(&1, root))
 
     helpers =
       Map.new(apps, fn {_, path} ->
@@ -30,6 +30,33 @@ defmodule Pluck.Fingerprint do
     tests = at_once(tests, &{&1, text(&1, root)})
     %__MODULE__{root: root, apps: apps, tests: tests, helpers: helpers, beams: beams}
   end
+
+  # The files that `mix test` loads in an app when none is named, and the scripts beside them.
+  defp test_files(app, path) do
+    config =
+      if app == Mix.Project.config()[:app],
+        do: Mix.Project.config(),
+        else: Mix.Project.in_project(app, path, fn _ -> Mix.Project.config() end)
+
+    wild = fn pattern ->
+      for folder <- config[:test_paths] || ["test"],
+          file <- [
+            Path.join(path, folder) | Path.wildcard(Path.join([path, folder, "**", pattern]))
+          ],
+          File.regular?(file),
+          uniq: true,
+          do: file
+    end
+
+    filters = config[:test_load_filters] || [&String.ends_with?(&1, "_test.exs")]
+    load? = fn file -> Enum.any?(filters, &fits?(&1, Path.relative_to(file, path))) end
+    tests = (config[:test_pattern] || "*.{ex,exs}") |> wild.() |> Enum.filter(load?)
+    {tests, wild.("*.exs") -- tests}
+  end
+
+  defp fits?(%Regex{} = filter, file), do: Regex.match?(filter, file)
+  defp fits?(filter, file) when is_binary(filter), do: filter == file
+  defp fits?(filter, file), do: filter.(file)
 
   # Whether the map would have the function if a test called it. It has what the project's authors
   # wrote, with every default argument.
@@ -96,10 +123,12 @@ defmodule Pluck.Fingerprint do
 
   def same_file?(one, other), do: String.slice(one, 0, 8) == String.slice(other, 0, 8)
 
-  # The modules of the functions a line holds, and the others it ran.
+  # The modules of the functions a line holds, and the others it ran, or may have run.
   defp ran(line) do
     functions = Enum.concat([line["setup_all"] | Map.values(line["tests"])])
-    for(function <- functions, uniq: true, do: module(function)) ++ (line["modules"] || [])
+
+    for(function <- functions, uniq: true, do: module(function)) ++
+      (line["modules"] || []) ++ (line["lost"] || [])
   end
 
   defp module(function) do
