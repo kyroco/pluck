@@ -118,11 +118,15 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     owing = "apps/shop/test/owing_test.exs"
     assert saved_map(project)[owing] == before[owing]
 
+    write(project, "apps/shop/test/test_helper.exs", "ExUnit.start(exclude: :slow)")
+
     # Two modules of one file can have a test of the same name.
     write(project, owing, """
     defmodule A do
       use ExUnit.Case
       test "owes", do: Shop.owed([1])
+      @tag :slow
+      test "waits", do: Shop.total([1])
     end
 
     defmodule B do
@@ -137,7 +141,18 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     {_, 0} = mix(project, ["pluck.itall", "#{owing}:3"])
     assert saved_map(project)[owing] == twins
 
-    # So does a run that stops before the second module.
+    # What a run adds to a file that did not change is added, and an option's value is no path.
+    {_, 0} = mix(project, ["pluck.itall", owing, "--only", "slow"])
+    more = saved_map(project)[owing]
+
+    assert {%{"waits" => ["Bank.add/2", "Shop.total/1"]}, rest} =
+             Map.split(more["tests"], ["waits"])
+
+    assert {rest, more["fingerprint"]} == {twins["tests"], twins["fingerprint"]}
+    {_, 0} = mix(project, ["pluck.itall", owing, "--include", "test"])
+    assert saved_map(project)[paying] == later[paying]
+
+    # A run that stops before the second module leaves what that one calls.
     file = Path.join(project, owing)
 
     File.write!(
