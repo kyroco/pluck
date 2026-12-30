@@ -2,7 +2,7 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
-## Unreleased
+## 0.6.0 "Fandyr"
 
 - New: a saved map of what each test calls, in `_build/test/pluck_map.jsonl`, with one line of JSON for each test file. It stays between runs.
 - `mix pluck.callers` answers from the map. It runs only the test files that call the function and changed since, or whose code did, and it names other test files that may call the function by now. With no map yet it runs all the tests, as before, and saves one.
