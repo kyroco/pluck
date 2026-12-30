@@ -90,6 +90,16 @@ defmodule Mix.Tasks.Pluck.CallersTest do
     refute out =~ "The map is current"
     assert out =~ "By the saved map, 1 test file outside this app called it too"
     assert out =~ "shop/test/paying_test.exs"
+
+    # Where mix was not told that this is a command for tests, it starts again as one.
+    for file <- ["mix.exs", "apps/bank/mix.exs", "apps/shop/mix.exs"] do
+      file = Path.join(project, file)
+      text = file |> File.read!() |> String.replace("only: :test", "only: [:dev, :test]")
+      File.write!(file, String.replace(text, ~s|"pluck.callers": :test, |, ""))
+    end
+
+    assert {["owes", "pays"], [], out} = callers(project, "Shop.total/1")
+    assert out =~ "2 tests call Shop.total/1. The map is current."
   end
 
   test "OSS-9 S2, S4: a changed test file runs again if it called the function, and is named if not",
