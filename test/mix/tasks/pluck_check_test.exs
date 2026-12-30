@@ -157,6 +157,42 @@ defmodule Mix.Tasks.Pluck.CheckTest do
     assert out =~ ~r/Pluck refused 1:\n\n.*bare_test\.exs:\d+ test new and bare\n/
   end
 
+  test "OSS-31 S1, S2: only the full history tells which of two committed files was first",
+       %{project: project} do
+    write(project, "pluck_old_tests.txt", "")
+    test_file(project, "bank", "home", labeled("first"))
+    git(project, ["init", "-q"])
+    git(project, ["add", "."])
+    git(project, ["commit", "-qm", "home", "--date", "2019-01-01T12:00:00Z"])
+
+    # Sorts before the first file.
+    test_file(
+      project,
+      "bank",
+      "again",
+      labeled("second") <> ~s(@tag topic: :money\ntest "names nothing", do: :ok\n)
+    )
+
+    git(project, ["add", "."])
+    clone = shallow_clone(project)
+
+    {out, status} = mix(clone, ["pluck.check"])
+    assert status != 0
+    refute out =~ ~r/\.exs:\d+ test (first|second)/
+    assert out =~ "Bank.add/2"
+    assert out =~ "apps/bank/test/again_test.exs\n"
+    assert out =~ "apps/bank/test/home_test.exs\n"
+    assert out =~ "git fetch --unshallow"
+    # It needs no history to see that a label is missing.
+    assert out =~ ~r/again_test\.exs:\d+ test names nothing/
+
+    git(clone, ["fetch", "-q", "--unshallow"])
+    {out, status} = mix(clone, ["pluck.check"])
+    assert status != 0
+    assert out =~ ~r/again_test\.exs:\d+ test second\n.*Bank\.add\/2.*home_test\.exs/
+    refute out =~ "test first"
+  end
+
   # Commits what is in the index and then nothing, so that the clone's one commit is not the first.
   defp shallow_clone(project) do
     git(project, ["commit", "-qm", "before", "--date", "2020-01-01T12:00:00Z"])
