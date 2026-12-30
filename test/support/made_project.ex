@@ -106,6 +106,7 @@ defmodule Pluck.MadeProject do
          deps_path: "../../deps", lockfile: "../../mix.lock"]
       end
       def application, do: [#{application}]
+      def cli, do: [preferred_envs: ["pluck.callers": :test]]
     end
     """)
 

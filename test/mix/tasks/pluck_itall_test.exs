@@ -102,6 +102,35 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     {out, status} = mix(project, ["pluck.itall", "#{paying}:4"])
     assert status == 0, out
     assert saved_map(project) == later
+
+    # A run that picks the files itself leaves the others as they were, though they changed.
+    plain(project, "shop", "owing", ~s|test "owes", do: Shop.paid([1])|)
+    plain(project, "bank", "adding", ~s|test "adds", do: assert(Bank.add(1, 1) == 3)|)
+    {out, status} = mix(project, ["pluck.itall", "apps/bank/test/adding_test.exs"])
+    assert status != 0
+    assert out =~ "1) test adds"
+    {_, _} = mix(project, ["pluck.itall", "--failed"])
+    owing = "apps/shop/test/owing_test.exs"
+    assert saved_map(project)[owing] == before[owing]
+
+    # Two modules of one file can have a test of the same name.
+    write(project, owing, """
+    defmodule A do
+      use ExUnit.Case
+      test "owes", do: Shop.owed([1])
+    end
+
+    defmodule B do
+      use ExUnit.Case
+      test "owes", do: Shop.paid([1])
+    end
+    """)
+
+    {_, 0} = mix(project, ["pluck.itall", owing])
+    twins = saved_map(project)[owing]
+    assert map_size(twins["tests"]) == 2
+    {_, 0} = mix(project, ["pluck.itall", "#{owing}:3"])
+    assert saved_map(project)[owing] == twins
   end
 
   test "OSS-30 S2: a call into an app whose own tests did not run is in the map",

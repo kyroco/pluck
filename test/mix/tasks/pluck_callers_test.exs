@@ -64,10 +64,10 @@ defmodule Mix.Tasks.Pluck.CallersTest do
   end
 
   # What is listed, which tests ran for it, and all that was said.
-  defp callers(project, function) do
+  defp callers(project, function, from \\ "") do
     ran = Path.join(project, "ran")
     File.rm(ran)
-    {out, status} = mix(project, ["pluck.callers", function])
+    {out, status} = mix(Path.join(project, from), ["pluck.callers", function])
     assert status == 0, out
     listed = for [_, name] <- Regex.scan(~r/_test\.exs:\d+ test (.+)$/m, out), do: name
     ran = if File.exists?(ran), do: ran |> File.read!() |> String.split() |> Enum.sort(), else: []
@@ -84,6 +84,12 @@ defmodule Mix.Tasks.Pluck.CallersTest do
     assert {["owes", "pays"], [], out} = callers(project, "Shop.total/1")
     assert out =~ "2 tests call Shop.total/1. The map is current."
     assert {[], [], _} = callers(project, "Bank.fee/2")
+
+    # From inside one app, a caller in another is not checked, and is not kept quiet either.
+    assert {[], [], out} = callers(project, "Bank.take/2", "apps/bank")
+    refute out =~ "The map is current"
+    assert out =~ "1 test file outside this app"
+    assert out =~ "shop/test/paying_test.exs"
   end
 
   test "OSS-9 S2, S4: a changed test file runs again if it called the function, and is named if not",
@@ -103,6 +109,36 @@ defmodule Mix.Tasks.Pluck.CallersTest do
     assert out =~
              "1 other test file changed since the map was saved and may call it too: " <>
                "apps/bank/test/closing_test.exs."
+
+    # An app may keep tests in another folder too, and an umbrella its apps in a folder of any name.
+    mix_file = Path.join(project, "apps/bank/mix.exs")
+    more = ~s|test_paths: ["test", "checks"], version:|
+    File.write!(mix_file, String.replace(File.read!(mix_file), "version:", more))
+    write(project, "apps/bank/checks/test_helper.exs", "")
+    write(project, "apps/bank/checks/new_test.exs", "")
+    write(project, "apps/shop/test/test_helper.exs", "ExUnit.start(exclude: :slow)")
+    slow = ~s|@tag :slow\ntest "slowly", do: Shop.owed([1])\n|
+    plain(project, "shop", "owing", slow <> ~s|test "owes", do: Shop.owed([1])|)
+    top = Path.join(project, "mix.exs")
+
+    File.write!(
+      top,
+      String.replace(File.read!(top), ~s|apps_path: "apps"|, ~s|apps_path: "packages"|)
+    )
+
+    File.rename!(Path.join(project, "apps"), Path.join(project, "packages"))
+    {out, status} = mix(project, ["pluck.itall", "--include", "slow"])
+    assert status == 0, out
+    new = "packages/bank/checks/new_test.exs"
+    write(project, new, "# Changed.")
+    assert {["owes", "slowly"], [], out} = callers(project, "Shop.owed/1")
+    assert out =~ "1 other test file changed since the map was saved and may call it too: #{new}."
+
+    # What a run leaves out stays in the map, and the answer says that it may be old.
+    owing = Path.join(project, "packages/shop/test/owing_test.exs")
+    File.write!(owing, String.replace(File.read!(owing), "owes", "owes now"))
+    assert {["owes now", "slowly"], [], out} = callers(project, "Shop.owed/1")
+    assert out =~ "Not every test ran in these"
   end
 
   test "OSS-9 S3: a test file runs again when code it ran or a test helper changed",
@@ -128,5 +164,22 @@ defmodule Mix.Tasks.Pluck.CallersTest do
     write(project, "apps/bank/test/test_helper.exs", "ExUnit.start(seed: 0)")
     assert {["closes"], ["closes"], out} = callers(project, "Bank.close/1")
     assert out =~ "The map is current."
+
+    # Loading a module again ends the VM's counts for it, so any test may have run it.
+    write(project, "apps/shop/test/loading_test.exs", """
+    defmodule Shop.LoadingTest do
+      use ExUnit.Case
+
+      test "loads again" do
+        :code.purge(Bank)
+        {:module, _} = :code.load_file(Bank)
+      end
+    end
+    """)
+
+    {out, status} = mix(project, ["pluck.itall"])
+    assert status == 0, out
+    File.write!(bank, String.replace(File.read!(bank), "a - b", "a - b - 0"))
+    assert {["pays"], ["pays"], _} = callers(project, "Shop.paid/2")
   end
 end
