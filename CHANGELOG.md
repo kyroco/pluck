@@ -2,6 +2,14 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
+## Unreleased
+
+- New: a saved map of what each test calls, in `_build/test/pluck_map.jsonl`, with one line of JSON for each test file. It stays between runs.
+- `mix pluck.callers` answers from the map. It runs only the test files that call the function and changed since, or whose code did, and it names other test files that may call the function by now. With no map yet it runs all the tests, as before, and saves one.
+- `mix pluck.itall` with some of the tests changes only their part of the map. It used to replace the whole map.
+- The map keeps the calls into every app of an umbrella, also when that app's own tests did not run.
+- A call made in `setup_all` is tied to the test file that made it.
+
 ## 0.5.0 "Ektara"
 
 - Every `setup` counts, wherever `use Pluck` stands. A `setup` above it, such as one in a case that tests share, ran before Pluck watched, and the label failed with "never called it".

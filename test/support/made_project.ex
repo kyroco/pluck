@@ -106,6 +106,7 @@ defmodule Pluck.MadeProject do
          deps_path: "../../deps", lockfile: "../../mix.lock"]
       end
       def application, do: [#{application}]
+      def cli, do: [preferred_envs: ["pluck.callers": :test]]
     end
     """)
 
@@ -130,7 +131,16 @@ defmodule Pluck.MadeProject do
     """)
   end
 
-  defp write(project, path, text) do
+  def plain(project, app, name, tests), do: test_file(project, app, name, tests, "")
+
+  # The line of each test file in the map that Pluck saved.
+  def saved_map(project) do
+    for line <- File.stream!(Path.join(project, "_build/test/pluck_map.jsonl")),
+        into: %{},
+        do: line |> JSON.decode!() |> Map.pop!("file")
+  end
+
+  def write(project, path, text) do
     path = Path.join(project, path)
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, text)

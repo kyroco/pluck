@@ -10,8 +10,10 @@ defmodule Mix.Tasks.Pluck.Itall do
   run exactly the same functions. The whole map goes to a file in the build folder, with one
   function and one test on each line, so it can be searched for either.
 
-  Everything after the command goes to `mix test`. In an umbrella it maps the apps whose tests ran,
-  and counts a call from one app's tests into another. Functions that a macro wrote are left out.
+  The map is kept between runs, for `mix pluck.callers` to answer from. Everything after the command
+  goes to `mix test`, and a run of some test files changes only their part of the map. In an
+  umbrella it prints the functions of the apps whose tests ran, and the map keeps the calls into
+  every app. Functions that a macro wrote are left out.
   """
   use Mix.Task
   import Pluck.Report
@@ -21,10 +23,11 @@ defmodule Mix.Tasks.Pluck.Itall do
   @groups 5
 
   @impl true
-  def run(args) do
-    apps = Map.keys(Mix.Project.apps_paths() || %{Mix.Project.config()[:app] => "."})
-    args = args ++ ["--formatter", "ExUnit.CLIFormatter"]
-    {status, found} = Pluck.Run.collect(Pluck.Callers, args, {:apps, apps})
+  def run(args), do: Pluck.Run.in_test_env(args, "pluck.itall", fn -> map(args) end)
+
+  defp map(args) do
+    now = Pluck.Fingerprint.now()
+    {status, found} = Pluck.Saved.run(args, now)
 
     # The functions of the apps whose tests ran. What those call in other apps would drown them.
     written =
@@ -33,7 +36,8 @@ defmodule Mix.Tasks.Pluck.Itall do
     home = Map.new(written, fn {app, mfa, _, _} -> {mfa, app} end)
 
     tests =
-      for {:ran, app, test, functions} <- found,
+      for {:file, app, _, %{tests: tests}} <- found,
+          {test, functions} <- tests,
           do: {test, app, Enum.filter(functions, &is_map_key(home, &1))}
 
     if tests == [], do: Mix.raise("no test ran, so there is nothing to map")
@@ -54,8 +58,7 @@ defmodule Mix.Tasks.Pluck.Itall do
     same = same(tests, home, callers)
 
     file = Path.join(Mix.Project.build_path(), "pluck_itall.txt")
-    File.mkdir_p!(Path.dirname(file))
-    File.write!(file, whole(callers, uncalled, same))
+    File.write!(file, whole(Pluck.Saved.read(now), now, uncalled, same))
 
     Mix.shell().info([
       "\nPluck mapped #{count(written, "function")} and #{count(tests, "test")}.\n",
@@ -106,20 +109,25 @@ defmodule Mix.Tasks.Pluck.Itall do
     Enum.join(["#{length(tests)} tests run #{names}" | cut(lines, shown, "    ")], "\n")
   end
 
-  defp whole(callers, uncalled, same) do
+  # The calls are those of the saved map, so also of the tests that this run left out.
+  defp whole(saved, now, uncalled, same) do
     calls =
-      for {mfa, tests} <- Enum.sort(callers), test <- tests do
-        "#{Pluck.name(mfa)}  #{Pluck.Run.where(test)}#{if labeled?(test, mfa), do: " (labeled)"}"
+      for {_, line} <- saved, {name, functions} <- line["tests"], function <- functions do
+        labeled = if Pluck.Saved.labeled?(line, name, function), do: " (labeled)"
+        "#{function}  #{Pluck.Saved.where(line, name, now)}#{labeled}"
       end
 
+    setups =
+      for {file, line} <- saved,
+          function <- line["setup_all"],
+          do: "#{function}  #{Pluck.Saved.shown(file, now)} setup_all"
+
     [
-      section("Each function, and a test that calls it", calls, :all),
+      section("Each function, and a test that calls it", Enum.sort(calls ++ setups), :all),
       section(uncalled_heading(uncalled), uncalled, :all),
       section(same_heading(same), Enum.map(same, &group(&1, :all)), :all)
     ]
   end
-
-  defp labeled?(test, mfa), do: Enum.any?(test.functions, &(Pluck.mfa(&1) == mfa))
 
   defp uncalled_heading(uncalled),
     do: "Functions that no test in this run calls: #{length(uncalled)}"

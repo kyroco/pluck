@@ -25,6 +25,7 @@ There is also a [Pluck for Rust](https://github.com/kyroco/pluck-rust).
 - [See where repeats hide](#see-where-repeats-hide)
 - [Find the tests that call a function](#find-the-tests-that-call-a-function)
 - [Map every function to its tests](#map-every-function-to-its-tests)
+  - [The saved map](#the-saved-map)
 - [Refuse new tests with no label](#refuse-new-tests-with-no-label)
   - [While a test is written](#while-a-test-is-written)
   - [Before it is merged](#before-it-is-merged)
@@ -55,7 +56,7 @@ end
 | List the tests that check a function | `mix pluck.tests "Shop.Cart.total/1"` |
 | Run the tests that check a function | `mix test --only "Shop.Cart.total/1"` |
 | See which functions have the most tests | `mix pluck.tests` |
-| List every test that calls a function, labeled or not | `mix pluck.callers "Shop.Cart.total/1"` |
+| List every test that calls a function, labeled or not, from a saved map | `mix pluck.callers "Shop.Cart.total/1"` |
 | Map every function in the project to the tests that call it | `mix pluck.itall` |
 | Point out a new test with no label as it is written | [a rule for Credo](#while-a-test-is-written) |
 | Refuse new tests with no label or reason, or in a second file | `mix pluck.check` |
@@ -397,7 +398,7 @@ The screen shows the first 10 of each list. The file has them all, and also list
 
 ## Find the tests that call a function
 
-`mix pluck.callers` runs your tests and lists the ones that call a function, whether they are labeled or not. It needs no changes to the tests, so it works on an existing project from the first day.
+`mix pluck.callers` lists the tests that call a function, whether they are labeled or not. It needs no changes to the tests, so it works on an existing project from the first day.
 
 In the shop above, it finds the checkout test and the invoice test, which never mention `Shop.Cart`:
 
@@ -406,7 +407,7 @@ mix pluck.callers "Shop.Cart.total/1"
 ```
 
 ```text
-Tests that call Shop.Cart.total/1: 3
+3 tests call Shop.Cart.total/1. The map is current.
   test/shop/cart_test.exs:7 test an empty cart costs nothing (labeled)
   test/shop/checkout_test.exs:4 test the receipt says what you paid
   test/shop/invoice_test.exs:3 test the invoice shows the amount
@@ -414,17 +415,35 @@ Tests that call Shop.Cart.total/1: 3
 
 A test that calls a function isn't always there to check it. The second test above checks the receipt, not the total. Read the list, and label only the tests that check the function.
 
-Arguments after the function go to `mix test`, so you can narrow the search or include tests that are normally left out:
+The first time, it runs all your tests and saves [a map](#the-saved-map) of what each one calls. After that it answers from the map, and runs only the test files that call the function and are out of date. A test file is out of date when it changed, or when code of your project that its tests ran did, such as the function or a test helper.
+
+A test that never called the function may call it now. So when other test files changed since the map was saved, it doesn't run them, and names them instead:
+
+```text
+2 tests call Shop.Cart.total/1.
+  test/shop/cart_test.exs:7 test an empty cart costs nothing (labeled)
+  test/shop/invoice_test.exs:3 test the invoice shows the amount
+
+1 other test file changed since the map was saved and may call it too: test/shop/checkout_test.exs.
+
+`mix pluck.itall` with the names of those files, or with none for all, brings the map up to date.
+```
+
+Arguments after the function go to `mix test`. The map isn't used then: the tests you ask for run each time, so you can narrow the search or include tests that are normally left out:
 
 ```sh
 mix pluck.callers "Shop.Cart.total/1" test/shop --include slow
 ```
 
-Tests that didn't run are not listed. A test that failed may be missing, because it may have stopped before the call.
+The map holds functions, and not the values they were called with. The tests also run each time when you ask about [one event](#functions-that-do-many-jobs), about a function that a macro wrote, and about one that isn't your project's own.
+
+A test that `mix test` normally leaves out is in the map once you ran `mix pluck.itall --include slow`, or with the option it needs. When its file is out of date, the answer keeps it and says that not every test ran. A test that failed may be missing, because it may have stopped before the call.
+
+From inside one app of an umbrella, only that app's tests run and are checked. A test file of another app that calls the function is named, and you can ask again from the top.
 
 ## Map every function to its tests
 
-`mix pluck.itall` does the same for the whole project in one run, private functions included. Say the shop also has the `Shop.Shipping` module from above, and a `refund/1` that nobody has tested:
+`mix pluck.itall` runs your tests and maps every function to the ones that call it, private functions included. Say the shop also has the `Shop.Shipping` module from above, and a `refund/1` that nobody has tested:
 
 ```sh
 mix pluck.itall
@@ -461,9 +480,34 @@ grep "Shop.Cart.total/1" _build/test/pluck_itall.txt
   Shop.Cart.total/1  test/shop/invoice_test.exs:3 test the invoice shows the amount
 ```
 
-Arguments go to `mix test`, so `mix pluck.itall test/shop` maps only what those tests call. In an umbrella, name one app's test folder to map that app. A function that no test calls in that run may still be called by another app's tests. A run from the top maps every app and counts those calls too. Tests that are left out of a run, such as excluded ones, are never counted. Functions that a macro wrote, such as a controller's `init/1` or the ones Phoenix makes from template files, are left out. You can still name one in a label.
+Arguments go to `mix test`, so `mix pluck.itall test/shop` runs only those tests, and prints what is worth a look among them. In an umbrella, name one app's test folder to see that app. A function that no test calls in that run may still be called by another app's tests. A run from the top covers every app and counts those calls too. Tests that are left out of a run, such as excluded ones, are never counted. Functions that a macro wrote, such as a controller's `init/1` or the ones Phoenix makes from template files, are left out. You can still name one in a label.
 
 Some tests load a module again, for example to replace it for a while. The VM forgets its counts for that module, so the map names it, and marks its functions as "maybe called" instead of uncalled. For a full picture, leave those tests out and map the rest.
+
+### The saved map
+
+The map stays between runs, in `_build/test/pluck_map.jsonl`. Your build folder isn't in git, so neither is the map. A run of some test files changes only their part of it, so you can keep it up to date a few files at a time:
+
+```sh
+mix pluck.itall test/shop/cart_test.exs
+```
+
+It has one line of JSON for each test file, so a tool can read it. This is one line, folded here:
+
+```json
+{"file":"test/shop/cart_test.exs","fingerprint":"a91f3c0752d8e6b4","setup_all":["Shop.Cart.open/1"],
+ "tests":{"an empty cart costs nothing":["Shop.Cart.total/1"]},"lines":{"an empty cart costs nothing":7},
+ "labels":{"an empty cart costs nothing":["Shop.Cart.total/1"]}}
+```
+
+- `fingerprint` changes when the test file does, or code that its tests ran. It is empty when only some of the file's tests have run, or when one was left out and what it called is old.
+- `tests` has the functions that each test calls, in every app of an umbrella. `setup_all` has those that ran once for the whole file.
+- `lines` and `labels` have the line of each test and the functions it names.
+- `modules` has the modules that ran without a function of the map, and `lost` those that a test loaded again, so that their calls are not all known. Both are there only when they hold something.
+
+A comment or a moved line in your code doesn't make a test file out of date, since Pluck compares what the compiler made of it. A change to `test_helper.exs`, or to another script in a test folder that isn't a test file, does so for all of the app's test files. A change outside your project's code, such as a setting, a template that isn't compiled, or SQL, doesn't show. Nor does a new version of a dependency.
+
+Plain `mix test` doesn't touch the map. `mix pluck.itall` with no arguments runs everything and updates all of it.
 
 ## Refuse new tests with no label
 
@@ -615,7 +659,7 @@ Pluck doesn't see:
 
 - Anything outside the Erlang VM, such as a database function or another program that the test starts. A test of the database itself, such as a constraint, a trigger or a migration, often has no function to name.
 - A call from a server that was running before the test, unless the server says who it is working for. `Task` and LiveView do, also when a server that your test started asks for the task. For a cache that starts with your app, label the public function that the test calls, and not the private one that runs inside the server. When a label fails and the function did run in such a server, the failure says so.
-- A call made in `setup_all`, which runs before any test. A `setup` counts, also one in a case your tests share.
+- A call made in `setup_all`, when it checks a label, since that runs before any test. The map does have it, for the whole test file. A `setup` counts, also one in a case your tests share.
 - What a database connection does as it opens, such as the function you give Postgrex as `after_connect`. Its library starts connections from a process that began with your app, also when a test starts the pool.
 - A call that the compiler inlined.
 - Which test a call was for, when a server works for several tests in turn and says so each time. `mix pluck.itall` and `mix pluck.callers` list the function under each of those tests. A label can only be fooled by that when the tests run at the same time and call the function very often.
