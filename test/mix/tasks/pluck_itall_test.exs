@@ -68,4 +68,79 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     assert status != 0
     assert out =~ "no test ran, so there is nothing to map"
   end
+
+  test "OSS-30 S1: running one test file changes only that file's part of the map",
+       %{project: project} do
+    plain(project, "bank", "adding", ~s|test "adds", do: Bank.add(1, 1)|)
+    plain(project, "shop", "owing", ~s|test "owes", do: Shop.owed([1])|)
+
+    plain(project, "shop", "paying", """
+    test "pays", do: Shop.paid([1])
+    test "totals", do: Shop.total([1])
+    """)
+
+    {out, status} = mix(project, ["pluck.itall"])
+    assert status == 0, out
+    before = saved_map(project)
+
+    paying = "apps/shop/test/paying_test.exs"
+    assert Enum.sort(before[paying]["tests"]["totals"]) == ["Bank.add/2", "Shop.total/1"]
+
+    plain(project, "shop", "paying", """
+    test "pays", do: Shop.owed([1])
+    test "totals", do: Shop.total([1])
+    """)
+
+    {out, status} = mix(project, ["pluck.itall", paying])
+    assert status == 0, out
+    later = saved_map(project)
+    assert Map.delete(later, paying) == Map.delete(before, paying)
+    assert "Shop.owed/1" in later[paying]["tests"]["pays"]
+    assert "Shop.paid/2" not in later[paying]["tests"]["pays"]
+
+    # One test of the file: the others keep what they called.
+    {out, status} = mix(project, ["pluck.itall", "#{paying}:4"])
+    assert status == 0, out
+    assert saved_map(project) == later
+  end
+
+  test "OSS-30 S2: a call into an app whose own tests did not run is in the map",
+       %{project: project} do
+    plain(project, "bank", "adding", ~s|test "adds", do: Bank.add(1, 1)|)
+    plain(project, "shop", "paying", ~s|test "pays", do: Shop.paid([1])|)
+
+    {out, status} = mix(project, ["pluck.itall", "apps/shop/test"])
+    assert status == 0, out
+
+    assert %{"apps/shop/test/paying_test.exs" => %{"tests" => %{"pays" => calls}}} =
+             saved_map(project)
+
+    assert Enum.sort(calls) ==
+             ["Bank.add/2", "Bank.take/2", "Shop.less/2", "Shop.paid/2", "Shop.total/1"]
+  end
+
+  test "OSS-30 S3: a call made in setup_all is tied to its test file", %{project: project} do
+    plain(project, "bank", "closing", ~s|test "closes", do: Bank.close(1)|)
+
+    plain(project, "shop", "opening", """
+    setup_all do
+      Shop.owed([1])
+      Task.await(Task.async(fn -> Bank.take(1, 1) end))
+      on_exit(fn -> Bank.fee(1) end)
+    end
+
+    test "opens", do: Shop.total([1])
+    """)
+
+    {out, status} = mix(project, ["pluck.itall"])
+    assert status == 0, out
+    map = saved_map(project)
+    opening = map["apps/shop/test/opening_test.exs"]
+
+    assert Enum.sort(opening["setup_all"]) ==
+             ["Bank.add/2", "Bank.fee/2", "Bank.take/2", "Shop.owed/1", "Shop.total/1"]
+
+    assert Enum.sort(opening["tests"]["opens"]) == ["Bank.add/2", "Shop.total/1"]
+    assert map["apps/bank/test/closing_test.exs"]["setup_all"] == []
+  end
 end
