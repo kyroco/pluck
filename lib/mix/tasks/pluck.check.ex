@@ -33,12 +33,12 @@ defmodule Mix.Tasks.Pluck.Check do
     old = old_tests()
     new? = &(key(&1) not in old)
 
-    case Enum.sort(no_label(covered, new?)) ++ Enum.sort(second_file(covered, new?)) do
-      [] ->
-        Mix.shell().info("Tests checked: #{length(covered)}")
+    {unsure, sure} = covered |> by_function() |> Enum.split_with(&unsure?(elem(&1, 1), new?))
+    refused = Enum.sort(no_label(covered, new?)) ++ Enum.sort(second_file(sure, new?))
 
-      problems ->
-        Mix.raise(Enum.join(["Pluck refused #{length(problems)}:" | problems], "\n\n  "))
+    case refused(refused) ++ history_too_short(unsure) do
+      [] -> Mix.shell().info("Tests checked: #{length(covered)}")
+      problems -> Mix.raise(Enum.join(problems, "\n\n"))
     end
   end
 
@@ -53,19 +53,43 @@ defmodule Mix.Tasks.Pluck.Check do
 
   defp check(_args), do: Mix.raise("usage: mix pluck.check [--write-old-tests]")
 
+  defp refused([]), do: []
+
+  defp refused(tests),
+    do: [Enum.join(["Pluck refused #{length(tests)}:" | tests], "\n\n  ")]
+
+  # The first function is enough, since the same command helps them all.
+  defp history_too_short(unsure) do
+    for {{_app, mfa}, tests} <- unsure |> Enum.sort() |> Enum.take(1) do
+      files = tests |> Enum.map(&"    #{Path.relative_to_cwd(&1.file)}\n") |> Enum.uniq()
+
+      """
+      Pluck can't tell which file the tests for #{Pluck.name(mfa)} belong in, because this clone has only part of the git history. They are in:
+
+      #{Enum.sort(files)}
+      Fetch the rest of the history, then run the check again:
+
+          git fetch --unshallow
+
+      In GitHub Actions, set fetch-depth: 0 on actions/checkout.\
+      """
+    end
+  end
+
   defp no_label(covered, new?) do
     for test <- covered, test.labels == [], test.reason == nil, new?.(test) do
       "#{Pluck.Run.where(test)}\n    names no function. Put `checks &Module.function/arity` on the line above it, or `unlabeled \"why\"` if there is none to name."
     end
   end
 
-  defp second_file(covered, new?) do
-    by_function =
-      covered
-      |> Enum.filter(& &1.chosen)
-      |> Enum.flat_map(fn test -> for mfa <- test.functions, do: {{test.app, mfa}, test} end)
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  defp by_function(covered) do
+    covered
+    |> Enum.filter(& &1.chosen)
+    |> Enum.flat_map(fn test -> for mfa <- test.functions, do: {{test.app, mfa}, test} end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
 
+  defp second_file(by_function, new?) do
     for {{_app, mfa}, tests} <- by_function,
         home = home(tests, new?),
         test <- tests,
@@ -107,32 +131,68 @@ defmodule Mix.Tasks.Pluck.Check do
   # The file that had a test for the function first: one with an old test, then the earliest as git
   # remembers it. Without git's answer it is the file with the most of them.
   defp home(tests, new?) do
-    case Enum.group_by(tests, & &1.file) do
-      files when map_size(files) == 1 ->
-        hd(tests).file
+    case may_be_home(tests, new?) do
+      [{file, _tests}] ->
+        file
 
       files ->
         files
         |> Enum.min_by(fn {file, tests} ->
           written = Enum.map(tests, &written_at(file, &1.line))
-          {Enum.all?(tests, new?), Enum.min(written), -length(tests), file}
+          {Enum.min(written), -length(tests), file}
         end)
         |> elem(0)
     end
   end
 
+  # The files with an old test, or all of them when none has one.
+  defp may_be_home(tests, new?) do
+    files = Enum.group_by(tests, & &1.file)
+
+    case Enum.reject(files, fn {_file, tests} -> Enum.all?(tests, new?) end) do
+      [] -> Enum.to_list(files)
+      with_old_test -> with_old_test
+    end
+  end
+
+  # Whether a new test could be refused by a wrong date. A shallow clone gives every older line the
+  # date of its oldest commit. A line that is not committed yet is the latest, whatever the others are.
+  defp unsure?(tests, new?) do
+    files = may_be_home(tests, new?)
+
+    length(files) > 1 and Enum.any?(tests, new?) and shallow?(hd(tests).file) and
+      Enum.count(files, fn {file, tests} -> Enum.any?(tests, &committed?(file, &1.line)) end) > 1
+  end
+
+  defp shallow?(file), do: git(file, ["rev-parse", "--is-shallow-repository"]) =~ ~r/^true$/m
+
+  # Git gives a line that is not committed yet a commit of zeros.
+  defp committed?(file, line) do
+    said = blame(file, line)
+    said != "" and not (said =~ ~r/^0+ /m)
+  end
+
   defp written_at(file, line) do
-    args = ["blame", "--porcelain", "-L", "#{line},#{line}", "--", file]
+    case Regex.run(~r/^author-time (\d+)$/m, blame(file, line)) do
+      [_, time] -> String.to_integer(time)
+      # Later than any time, since an atom sorts after every number.
+      nil -> :unknown
+    end
+  end
+
+  defp blame(file, line),
+    do: git(file, ["blame", "--porcelain", "-L", "#{line},#{line}", "--", file])
+
+  # What git says, or nothing when it can't.
+  defp git(file, args) do
     # In a git hook, GIT_DIR would make git take the test's folder for the top of the repository.
     opts = [cd: Path.dirname(file), env: [{"GIT_DIR", nil}], stderr_to_stdout: true]
 
     with git when git != nil <- System.find_executable("git"),
-         {out, 0} <- System.cmd(git, args, opts),
-         [_, time] <- Regex.run(~r/^author-time (\d+)$/m, out) do
-      String.to_integer(time)
+         {out, 0} <- System.cmd(git, args, opts) do
+      out
     else
-      # Later than any time, since an atom sorts after every number.
-      _ -> :unknown
+      _ -> ""
     end
   end
 end

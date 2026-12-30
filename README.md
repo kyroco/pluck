@@ -638,7 +638,9 @@ It loads the tests without running them, and tells you where a misplaced test be
     checks Shop.Cart.total/1, whose tests are in test/shop/cart_test.exs. It belongs there.
 ```
 
-The file it names is the one that has an old test for the function. If there is none, it is the file that had a test for it first, according to `git blame`, and if git can't tell, the file with the most of them. CI services often make a shallow clone, which has no history to read. Fetch the full history if you want the check to name the right file:
+The file it names is the one that has an old test for the function. If there is none, it is the file that had a test for it first, according to `git blame`, and if git can't tell, the file with the most of them.
+
+CI services and cloud agents often work in a shallow clone, which has only part of the history. When that is too little to tell which file was first, the check stops and says so. In CI, fetch the full history:
 
 ```yaml
 - uses: actions/checkout@v7
@@ -646,6 +648,8 @@ The file it names is the one that has an old test for the function. If there is 
     fetch-depth: 0
 - run: mix pluck.check
 ```
+
+In a clone you already have, run `git fetch --unshallow`.
 
 A function with a default argument counts as one function here. A test labeled `cost/2` belongs in the same file as the tests labeled `cost/1`. A label that names an event counts as a function of its own, so the tests for each event of a large page can have their own file.
 
