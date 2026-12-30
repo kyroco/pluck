@@ -103,6 +103,11 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     assert status == 0, out
     assert saved_map(project) == later
 
+    # Mix also takes a path as it is inside the app.
+    {out, status} = mix(project, ["pluck.itall", "test/paying_test.exs"])
+    assert status == 0, out
+    assert saved_map(project) == later
+
     # A run that picks the files itself leaves the others as they were, though they changed.
     plain(project, "shop", "owing", ~s|test "owes", do: Shop.paid([1])|)
     plain(project, "bank", "adding", ~s|test "adds", do: assert(Bank.add(1, 1) == 3)|)
@@ -130,6 +135,21 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     twins = saved_map(project)[owing]
     assert map_size(twins["tests"]) == 2
     {_, 0} = mix(project, ["pluck.itall", "#{owing}:3"])
+    assert saved_map(project)[owing] == twins
+
+    # So does a run that stops before the second module.
+    file = Path.join(project, owing)
+
+    File.write!(
+      file,
+      String.replace(File.read!(file), "Shop.owed([1])", "assert(Shop.owed([1]) == 3)")
+    )
+
+    {_, _} = mix(project, ["pluck.itall", owing])
+    twins = saved_map(project)[owing]
+    assert map_size(twins["tests"]) == 2
+    {out, _} = mix(project, ["pluck.itall", owing, "--max-failures=1", "--seed=0"])
+    assert out =~ "Pluck mapped 4 functions and 1 test."
     assert saved_map(project)[owing] == twins
   end
 
