@@ -166,6 +166,22 @@ defmodule Mix.Tasks.Pluck.ItallTest do
     {out, _} = mix(project, ["pluck.itall", owing, "--max-failures=1", "--seed=0"])
     assert out =~ "Pluck mapped 4 functions and 1 test."
     assert saved_map(project)[owing] == twins
+
+    # A test that is gone leaves the map, also when no code changed.
+    write(project, "apps/shop/test/made/one", "")
+    write(project, "apps/shop/test/made/two", "")
+
+    plain(project, "shop", "owing", """
+    for path <- Path.wildcard(Path.join(__DIR__, "made/*")) do
+      test Path.basename(path), do: Shop.owed([1])
+    end
+    """)
+
+    {_, 0} = mix(project, ["pluck.itall", owing])
+    assert Map.keys(saved_map(project)[owing]["tests"]) == ["one", "two"]
+    File.rm!(Path.join(project, "apps/shop/test/made/two"))
+    {_, 0} = mix(project, ["pluck.itall", owing])
+    assert Map.keys(saved_map(project)[owing]["tests"]) == ["one"]
   end
 
   test "OSS-30 S2: a call into an app whose own tests did not run is in the map",
