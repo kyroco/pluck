@@ -82,11 +82,17 @@ defmodule Mix.Tasks.Pluck.CheckTest do
       """)
     end
 
+    # With no old test and no git, it is the file with the most of them, whatever sorts first.
+    take = &"@tag topic: :money\nchecks &Bank.take/2\ntest \"#{&1}\", do: Bank.take(2, 1)\n"
+    test_file(project, "bank", "one", take.("alone"))
+    test_file(project, "bank", "two", take.("in two") <> take.("in two again"))
+
     {out, status} = mix(project, ["pluck.check"])
 
     assert status != 0
     assert out =~ ~r/again_test\.exs:\d+ test fee\/1\n.*home_test\.exs/
-    assert out =~ "Pluck refused 1:"
+    assert out =~ ~r/one_test\.exs:\d+ test alone\n.*two_test\.exs/
+    assert out =~ "Pluck refused 2:"
   end
 
   test "the check leaves the tests a project already had alone", %{project: project} do
