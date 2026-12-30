@@ -2,6 +2,10 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
+## Unreleased
+
+- `mix pluck.check` stops when a clone has too little git history to tell which file a function's tests belong in, and says how to fetch the rest. It used to name a file anyway, and it could be the wrong one.
+
 ## 0.6.0 "Fandyr"
 
 - New: a saved map of what each test calls, in `_build/test/pluck_map.jsonl`, with one line of JSON for each test file. It stays between runs.
