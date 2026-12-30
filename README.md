@@ -107,7 +107,7 @@ Add it to `mix.exs`. In an umbrella, add it to each app that has labeled tests.
 ```elixir
 def deps do
   [
-    {:pluck, "~> 0.6.0", only: :test}
+    {:pluck, "~> 0.6.1", only: :test}
   ]
 end
 ```

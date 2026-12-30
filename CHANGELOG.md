@@ -2,7 +2,7 @@
 
 Releases are named after instruments you pluck, in alphabetical order.
 
-## Unreleased
+## 0.6.1 "Guzheng"
 
 - `mix pluck.check` stops when a clone has too little git history to tell which file a function's tests belong in, and says how to fetch the rest. It used to name a file anyway, and it could be the wrong one.
 
